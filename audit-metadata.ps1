@@ -127,12 +127,10 @@ function Show-CoffeeBadge {
         ripdisc   = @("  .---.", " / (o) \", " \     /", "  '---'")
         ripaudio  = @("  .---,", "  |   |", " _|  _|", "(_) (_)")
         Flyweight = @(".-----.", "|o|=|o|", "|o|=|o|", "'-----'")
-        Waffley   = @(".-----.", "| ... |", "'--.--'", "   '/")
     }
     foreach ($p in @(
         @("ripdisc", "Rip DVDs and Blu-rays to MP4, titles looked up", "https://github.com/stephenbeale/ripdisc"),
-        @("Flyweight", "Cut, annotate and export YouTube videos", "https://github.com/stephenbeale/flyweight"),
-        @("Waffley", "Language game: vocab, verbs, typing, speaking", "https://waffley.app")
+        @("Flyweight", "Cut, annotate and export YouTube videos", "https://github.com/stephenbeale/flyweight")
     )) {
         $ic = $icons[$p[0]]
         & $row $ic[0] 'DarkGreen' $p[0] 'Green'
