@@ -305,59 +305,83 @@ function Show-MusicBrainzBusyHelp {
     Write-Host ""
 }
 
-# Fallback when cyanrip's own MusicBrainz lookup fails (it asks for the release WITH its
-# track listing, the request MusicBrainz sheds first when overloaded - 2026-11-22 every
-# such request got 503 while smaller ones mostly got through).
+# Identify the disc with the SMALLEST MusicBrainz requests first. cyanrip's own lookup asks
+# for every release WITH its track listing, the request MusicBrainz refuses first when busy:
+# on 2026-12-04 it got 503 four times in a row for a disc the small lookup then found at once.
 # 1. cyanrip -I -N reads the disc ID, track count and barcode (MCN) with no network.
-# 2. Smaller MusicBrainz questions: the disc ID with artist names only, then the disc ID
-#    alone, then a barcode search.
-# Returns @{ Album; Artist; Date; DiscId; TrackCount; Source; Others } or $null.
-# -CyanripOutput / -Request are seams for tests.
-function Get-DiscIdentityFallback {
+# 2. The disc ID with artist names only, then the disc ID alone, then a barcode search.
+# Always returns @{ Status; Releases; ByBarcode; Artist; Source; DiscId; TrackCount; RawOutput }.
+# Status: 'found', 'unknown' (MusicBrainz answered: not listed), 'busy' (no answer), or
+# 'nodisc' (neither a disc ID nor a barcode could be read).
+# -Quick: the first request only, no retries (the drive listing). A disc ID already found in
+# this run is answered from memory, so the listing and the main lookup share one request.
+# -CyanripOutput / -Request are seams for tests; -Request is param($uri, $retryDelays).
+$script:DiscIdReleases = @{}
+function Get-DiscIdentity {
     param(
         [string]$DriveLetter,
         [string[]]$CyanripOutput = $null,
-        [scriptblock]$Request = { param($u) Invoke-MusicBrainzRequest -Uri $u }
+        [switch]$Quick,
+        [scriptblock]$Request = { param($u, $d) Invoke-MusicBrainzRequest -Uri $u -RetryDelays $d }
     )
     if ($null -eq $CyanripOutput) {
         $CyanripOutput = @(& cyanrip -I -N -d $DriveLetter -s 0 2>&1 | ForEach-Object { "$_" })
     }
     $text = $CyanripOutput -join "`n"
-    $discId = if ($text -match 'DiscID:\s+(\S+)') { $Matches[1] } elseif ($text -match '[&?]id=([A-Za-z0-9_.~-]+)') { $Matches[1] } else { $null }
+    $discId = if ($text -match 'Disc ?ID:\s+(\S+)') { $Matches[1] } elseif ($text -match '[&?]id=([A-Za-z0-9_.~-]+)') { $Matches[1] } else { $null }
     $mcn = if ($text -match 'Disc MCN:\s+(\d{8,14})') { $Matches[1] } else { $null }
     $tracks = if ($text -match 'Disc tracks:\s+(\d+)') { [int]$Matches[1] } else { $null }
     if ($mcn -and $mcn -match '^0+$') { $mcn = $null }   # some discs report an all-zero MCN
-    if (-not $discId -and -not $mcn) { return $null }
 
-    $found = $null
-    if ($discId) {
-        foreach ($q in @('?inc=artist-credits&fmt=json', '?fmt=json')) {
+    $id = @{ Status = 'nodisc'; Releases = @(); ByBarcode = $false; Artist = $null; Source = $null
+        DiscId = $discId; TrackCount = $tracks; RawOutput = $CyanripOutput }
+    if (-not $discId -and -not $mcn) { return $id }
+
+    $answered = $false
+    if ($discId -and $script:DiscIdReleases.ContainsKey($discId)) {
+        $id.Releases = @($script:DiscIdReleases[$discId])
+    } elseif ($discId) {
+        $lookups = @(@{ Query = '?inc=artist-credits&fmt=json'; Delays = @(2, 4, 8) }, @{ Query = '?fmt=json'; Delays = @(2) })
+        if ($Quick) { $lookups = @(@{ Query = '?inc=artist-credits&fmt=json'; Delays = @() }) }
+        foreach ($l in $lookups) {
             try {
-                $r = & $Request "https://musicbrainz.org/ws/2/discid/$discId$q"
-                if ($r -and $r.releases -and @($r.releases).Count -gt 0) { $found = @{ Releases = @($r.releases); Source = "MusicBrainz disc ID" }; break }
+                $r = & $Request "https://musicbrainz.org/ws/2/discid/$discId$($l.Query)" $l.Delays
+                $answered = $true
+                $id.Releases = @($r.releases | Where-Object { $_ })
+                # Only an answer with artist names is worth reusing
+                if ($id.Releases.Count -gt 0 -and $l.Query -match 'artist-credits') { $script:DiscIdReleases[$discId] = $id.Releases }
+                break
             } catch {
-                Write-Log "Fallback disc ID lookup ($q) failed: $($_.Exception.Message)"
+                Write-Log "Disc ID lookup ($($l.Query)) failed: $($_.Exception.Message)"
+                $status = $null
+                try { $status = [int]$_.Exception.Response.StatusCode } catch { }
+                if ($status -eq 404) { $answered = $true; break }   # not in MusicBrainz: asking again is pointless
             }
         }
     }
+    if ($id.Releases.Count -gt 0) { $id.Source = "MusicBrainz disc ID" }
+
     # Barcode: also fills in the artist when only the plain disc ID lookup got through
-    if ($mcn -and (-not $found -or -not (Get-ReleaseArtistCredit -Release $found.Releases[0]))) {
+    if ($mcn -and -not $Quick -and ($id.Releases.Count -eq 0 -or -not (Get-ReleaseArtistCredit -Release $id.Releases[0]))) {
         try {
-            $r = & $Request "https://musicbrainz.org/ws/2/release?query=barcode:$mcn&fmt=json"
-            if ($r -and $r.releases -and @($r.releases).Count -gt 0) {
-                if (-not $found) { $found = @{ Releases = @($r.releases); Source = "MusicBrainz barcode" } }
-                elseif (-not $found.Artist) { $found.Artist = Get-ReleaseArtistCredit -Release @($r.releases)[0] }
+            $r = & $Request "https://musicbrainz.org/ws/2/release?query=barcode:$mcn&fmt=json" @(2)
+            $hits = @($r.releases | Where-Object { $_ })
+            if ($hits.Count -gt 0) {
+                if ($id.Releases.Count -eq 0) {
+                    $id.Releases = $hits
+                    $id.ByBarcode = $true
+                    $id.Source = "MusicBrainz barcode"
+                } else {
+                    $id.Artist = Get-ReleaseArtistCredit -Release $hits[0]
+                }
             }
+            if (-not $discId) { $answered = $true }
         } catch {
-            Write-Log "Fallback barcode lookup failed: $($_.Exception.Message)"
+            Write-Log "Barcode lookup failed: $($_.Exception.Message)"
         }
     }
-    if (-not $found) { return $null }
-    $first = $found.Releases[0]
-    $artist = Get-ReleaseArtistCredit -Release $first
-    if (-not $artist) { $artist = $found.Artist }
-    $others = @($found.Releases | Select-Object -Skip 1 | ForEach-Object { "$($_.title)" } | Where-Object { $_ -and $_ -ne "$($first.title)" } | Sort-Object -Unique)
-    return @{ Album = "$($first.title)"; Artist = $artist; Date = "$($first.date)"; DiscId = $discId; TrackCount = $tracks; Source = $found.Source; Others = $others }
+    $id.Status = if ($id.Releases.Count -gt 0) { 'found' } elseif ($answered) { 'unknown' } else { 'busy' }
+    return $id
 }
 
 function Invoke-MusicBrainzRequest {
@@ -595,7 +619,7 @@ function Get-ReleasePickerDetails {
         try {
             $details[$id] = & $Request "https://musicbrainz.org/ws/2/release/$($id)?inc=artist-credits+media+recordings+discids&fmt=json" @(2)
         } catch {
-            Write-Host "  MusicBrainz is busy - showing the remaining releases without track details." -ForegroundColor DarkGray
+            Write-Host "  MusicBrainz is busy - carrying on without the rest of the track names." -ForegroundColor DarkGray
             Write-Log "Release picker: details for $id failed, skipping the rest: $($_.Exception.Message)"
             break
         }
@@ -610,250 +634,141 @@ function Test-GenericTrackName {
     return $BaseName -match '^\d{1,2}$' -or $BaseName -match '^\d{1,2}\s*-\s*(Track\s*\d+|Unknown track.*)$'
 }
 
+# Which disc of a release this is: @{ DiscNum; TotalDiscs }. The medium listing the disc ID,
+# else the only medium with this track count. DiscNum is $null when that does not settle it.
+function Get-ReleaseDiscPosition {
+    param($Release, [string]$DiscId, [int]$TrackCount)
+    $media = @($Release.media | Where-Object { $_ })
+    $pos = @{ DiscNum = $null; TotalDiscs = $media.Count }
+    if ($media.Count -eq 1) { $pos.DiscNum = 1; return $pos }
+    $fit = @(0..($media.Count - 1) | Where-Object { $media.Count -and $DiscId -and (@($media[$_].discs | ForEach-Object { $_.id }) -contains $DiscId) })
+    if ($fit.Count -eq 0 -and $TrackCount -and $media.Count) { $fit = @(0..($media.Count - 1) | Where-Object { $media[$_].'track-count' -eq $TrackCount }) }
+    if ($fit.Count -eq 1) {
+        # Barcode search results list the media without a position
+        $pos.DiscNum = if ($media[$fit[0]].position) { [int]$media[$fit[0]].position } else { $fit[0] + 1 }
+    }
+    return $pos
+}
+
+# Album, artist, disc number and track names for the disc in the drive. Small lookups come
+# first (Get-DiscIdentity); the large one with track names only runs once the disc is
+# identified, and the rip goes ahead without it. cyanrip's own full lookup is not used here.
+# -Identity / -DetailsRequest are seams for tests.
 function Get-DiscMetadata {
-    param([string]$DriveLetter)
+    param([string]$DriveLetter, $Identity = $null, [scriptblock]$DetailsRequest = $null)
 
     Write-Host "Querying disc in drive $DriveLetter..." -ForegroundColor Yellow
+    $id = if ($Identity) { $Identity } else { Get-DiscIdentity -DriveLetter $DriveLetter }
 
-    # cyanrip's own MusicBrainz lookup has no retry: a single 503 makes it stop before it
-    # even prints the disc ID, which throws away everything and drops to manual entry.
-    # MusicBrainz 503s are often momentary, so back off and try again a few times.
-    $mbRetryDelays = @(5, 10, 15)
-    for ($attempt = 0; $attempt -le $mbRetryDelays.Count; $attempt++) {
-        $outputLines = [System.Collections.ArrayList]::new()
-        & cyanrip -I -d $DriveLetter -s 0 2>&1 | ForEach-Object {
-            # Hide cyanrip's raw release list (MusicBrainz IDs, "-R argument" hint) - the
-            # script shows its own numbered picker for it. Still captured for parsing.
-            if ("$_" -notmatch '^\s*\d+\s+\(ID:|Multiple releases found in database|Please specify which release') {
-                Write-Host $_ -ForegroundColor Gray
-            }
-            [void]$outputLines.Add([string]$_)
-        }
-        $output = $outputLines.ToArray()
-        $outputText = $output -join "`n"
-        if ($outputText -notmatch 'MusicBrainz query failed' -or $attempt -eq $mbRetryDelays.Count) { break }
-        $delay = $mbRetryDelays[$attempt]
-        Write-Host "MusicBrainz is busy - retrying in ${delay}s (attempt $($attempt + 2) of $($mbRetryDelays.Count + 1))..." -ForegroundColor Yellow
-        Write-Log "Disc query: MusicBrainz query failed, retry $($attempt + 1) in ${delay}s"
-        Start-Sleep -Seconds $delay
+    # TrackCount comes from the disc itself, so it is returned even when every lookup fails.
+    # A USB connection dropping mid-TOC-read can make cyanrip see far fewer tracks than the
+    # disc has (e.g. 2 instead of 13); the pre-rip banner shows it so that can be noticed.
+    $result = @{ Album = $null; Artist = $null; DiscNum = $null; TotalDiscs = $null; ReleaseChoice = $null; DiscId = $id.DiscId; ReleaseId = $null; TrackCount = $id.TrackCount }
+    if ($id.DiscId) { Write-Log "Disc ID: $($id.DiscId)" }
+
+    if ($id.Status -eq 'nodisc') {
+        foreach ($line in $id.RawOutput) { Write-Host $line -ForegroundColor Gray }
+        Write-Host "Could not determine disc ID" -ForegroundColor Yellow
+        return $result
+    }
+    if ($id.Status -eq 'busy') {
+        Write-Host "MusicBrainz is busy or unreachable - it did not answer the disc ID or barcode lookups." -ForegroundColor Yellow
+        Write-Log "Disc lookup: MusicBrainz did not answer"
+        return $result
+    }
+    if ($id.Status -eq 'unknown') {
+        Write-Host "This disc is not in MusicBrainz." -ForegroundColor Yellow
+        Write-Log "Disc lookup: disc ID and barcode not in MusicBrainz"
+        return $result
     }
 
-    $result = @{ Album = $null; Artist = $null; DiscNum = $null; TotalDiscs = $null; ReleaseChoice = $null; DiscId = $null; ReleaseId = $null; TrackCount = $null }
+    $releases = @($id.Releases)
 
-    # Capture the disc's raw TOC track count independently of everything else below -
-    # this comes straight from cyanrip's own disc read, not from MusicBrainz/CDDB, so
-    # it's available even when metadata lookup fails entirely or the disc ID can't be
-    # parsed. A flaky USB connection dropping mid-TOC-read can make cyanrip see far
-    # fewer tracks than the disc actually has (e.g. 2 instead of 13); surfacing this
-    # number to the caller lets the pre-rip banner show it so a user who knows the
-    # album can catch an implausible count before walking away from an unattended rip.
-    if ($outputText -match 'Disc tracks:\s+(\d+)') {
-        $result.TrackCount = [int]$Matches[1]
-    }
-
-    # Parse disc ID - try multiple formats cyanrip may output
-    # Note: must require colon after DiscID to avoid matching "DiscID has a matching stub"
-    $discId = $null
-    if ($outputText -match 'for DiscID\s+(\S+?):') {
-        $discId = $Matches[1]
-    } elseif ($outputText -match 'DiscID:\s+(\S+)') {
-        $discId = $Matches[1]
-    } elseif ($outputText -match 'Disc ID:\s+(\S+)') {
-        $discId = $Matches[1]
-    } elseif ($outputText -match '[&?]id=([A-Za-z0-9_.~-]+)') {
-        # Fallback: extract from MusicBrainz URL parameter (e.g. stub message)
-        $discId = $Matches[1]
-    }
-
-    # cyanrip's MusicBrainz lookup failed on every attempt: try the smaller lookups before
-    # giving up and asking for the album name (Get-DiscIdentityFallback).
-    if ($outputText -match 'MusicBrainz query failed') {
-        Write-Host "`nMusicBrainz would not answer cyanrip's full lookup - trying smaller lookups (disc ID, barcode)..." -ForegroundColor Yellow
-        Write-Log "cyanrip MusicBrainz lookup failed on all attempts - trying fallback lookups"
-        $script:MbFullLookupFailed = $true
-        $fb = $null
-        try { $fb = Get-DiscIdentityFallback -DriveLetter $DriveLetter } catch { Write-Log "Fallback lookup error: $($_.Exception.Message)" }
-        if ($fb -and $fb.Album) {
-            $result.Album = $fb.Album
-            $result.Artist = $fb.Artist
-            $result.DiscId = $fb.DiscId
-            if (-not $result.TrackCount -and $fb.TrackCount) { $result.TrackCount = $fb.TrackCount }
-            $result.FallbackSource = $fb.Source
-            $label = if ($fb.Artist) { "$($fb.Artist) - $($fb.Album)" } else { $fb.Album }
-            if ($fb.Date) { $label += " ($($fb.Date))" }
-            Write-Host "Found via $($fb.Source): $label" -ForegroundColor Green
-            if ($fb.Others.Count -gt 0) { Write-Host "  (other releases with this disc: $($fb.Others -join '; '))" -ForegroundColor DarkGray }
-            Write-Host "  Track names come later: MusicBrainz again during the rip, else CDDB / search-metadata.ps1 / Mp3tag." -ForegroundColor Gray
-            Write-Log "Fallback identified disc via $($fb.Source): $label (disc ID $($fb.DiscId))"
+    # Found by barcode only: good enough for the names, but MusicBrainz does not link this
+    # disc to the release, so there is no release ID to keep and nothing for cyanrip's -R.
+    if ($id.ByBarcode) {
+        $release = $releases[0]
+        $pos = Get-ReleaseDiscPosition -Release $release -TrackCount $id.TrackCount
+        $label = (@((Get-ReleaseArtistCredit -Release $release), "$($release.title)") | Where-Object { $_ }) -join ' - '
+        Write-Host "Found via $($id.Source): $label" -ForegroundColor Green
+        Write-Log "Disc identified via $($id.Source): $label (disc ID $($id.DiscId))"
+        if ($pos.TotalDiscs -gt 1 -and -not $pos.DiscNum) {
+            # Without the disc number, every disc of the set would share one folder
+            Write-Host "  It has $($pos.TotalDiscs) discs and this could be any of them - include the disc in the name, e.g. `"$($release.title) Disc 2`"." -ForegroundColor Yellow
             return $result
         }
-        if ($fb -and $fb.DiscId -and -not $discId) { $discId = $fb.DiscId }
-        Write-Host "The smaller lookups found nothing either." -ForegroundColor Yellow
-        Write-Log "Fallback lookups found nothing"
-    }
-
-    if (-not $discId) {
-        Write-Host "Could not determine disc ID" -ForegroundColor Yellow
-        # Still return $result (not $null) rather than discarding it - a garbled/partial
-        # disc query (the exact scenario a mid-TOC-read USB disconnect produces) may still
-        # have yielded a usable TrackCount above even with no disc ID. Callers already
-        # check truthy fields individually (e.g. "$discMeta -and $discMeta.Album"), so a
-        # mostly-empty result here is equivalent to the old $null for their purposes.
-        return $result
-    }
-    Write-Log "Disc ID: $discId"
-    $result.DiscId = $discId
-
-    # Try to parse metadata directly from cyanrip output first.
-    # cyanrip prints Album:, Album artist:, Disc number:, etc. when MusicBrainz lookup succeeds.
-    # This avoids a redundant MusicBrainz API call and works even when the API would fail.
-    if ($outputText -match '(?m)^Album:\s+(.+)$') {
-        $result.Album = $Matches[1].Trim()
-    }
-    # "[unknown]" (no album artist) becomes Various Artists; see ConvertFrom-CyanripArtist.
-    if ($outputText -match '(?m)^Album artist:\s+(.+)$') {
-        $result.Artist = ConvertFrom-CyanripArtist $Matches[1]
-    }
-    if ($outputText -match '(?m)^Release ID:\s+(\S+)') {
-        $result.ReleaseId = $Matches[1]
-    }
-    if ($outputText -match '(?m)^Disc number:\s+(\d+)') {
-        $result.DiscNum = [int]$Matches[1]
-    }
-    if ($outputText -match '(?m)^Total discs:\s+(\d+)') {
-        $result.TotalDiscs = [int]$Matches[1]
-    }
-
-    # If cyanrip already found the album, we're done - no API call needed
-    if ($result.Album) {
-        Write-Host "Parsed metadata from disc query" -ForegroundColor Green
+        $result.Album = "$($release.title)"
+        $result.Artist = ConvertFrom-CyanripArtist (Get-ReleaseArtistCredit -Release $release)
+        $result.DiscNum = $pos.DiscNum
+        $result.TotalDiscs = $pos.TotalDiscs
         return $result
     }
 
-    # Check for multiple releases (user selection needed before API call)
-    $releaseUuid = $null
-    $cachedRelease = $null
-    if ($outputText -match "Multiple releases found") {
-        $releases = @()
-        foreach ($line in $output) {
-            if ($line -match '^\s*(\d+)\s+\(ID:\s*([a-f0-9-]+)\):\s*(.+)$') {
-                $releases += @{ Index = $Matches[1]; UUID = $Matches[2]; Description = $Matches[3].Trim() }
+    # Track names (the large request). Optional: a refusal costs seconds, not the album.
+    Write-Host "Disc found in MusicBrainz ($($releases.Count) release$(if ($releases.Count -ne 1) { 's' })) - fetching track names..." -ForegroundColor Gray
+    $detailArgs = @{ DiscId = $id.DiscId; ReleaseIds = @($releases | ForEach-Object { $_.id }) }
+    if ($DetailsRequest) { $detailArgs.Request = $DetailsRequest }
+    $details = Get-ReleasePickerDetails @detailArgs
+
+    $selected = 0
+    if ($releases.Count -gt 1) {
+        Show-QuestionHint
+        Write-Host "Multiple releases found. Select one:" -ForegroundColor Cyan
+        for ($i = 0; $i -lt $releases.Count; $i++) {
+            $rel = $releases[$i]
+            $credit = Get-ReleaseArtistCredit -Release $rel
+            $info = "  $($i + 1): "
+            if ($credit) { $info += "$credit - " }
+            $info += "$($rel.title)"
+            if ($rel.disambiguation) { $info += " ($($rel.disambiguation))" }
+            if ($rel.country) { $info += " ($($rel.country))" }
+            if ($rel.date) { $info += " ($($rel.date))" }
+            # This disc's medium, not always the first (disc 2 of a set)
+            $source = if ($details[$rel.id]) { $details[$rel.id] } else { $rel }
+            $medium = Get-ReleaseDiscMedium -Release $source -DiscId $id.DiscId -TrackCount $id.TrackCount
+            if ($medium) {
+                $info += " | $($medium.'track-count') tracks"
+                $names = @($medium.tracks | Where-Object { $_ })
+                if ($names.Count -gt 0) { $info += " (Track 1: $($names[0].title) ... Last track: $($names[-1].title))" }
             }
+            Write-Host $info -ForegroundColor White
         }
-        if ($releases.Count -gt 0) {
-            # Fetch track info for each release to help differentiate versions
-            Write-Host "Fetching track details for each release..." -ForegroundColor Gray
-            # Responses include discids, so the picked one is reused as-is (no second
-            # request that may fail and discard the choice) and its track names are kept
-            # for a rip that then has to run without MusicBrainz.
-            $pickerDetails = Get-ReleasePickerDetails -DiscId $discId -ReleaseIds @($releases | ForEach-Object { $_.UUID })
-            foreach ($rel in $releases) {
-                $trackResp = $pickerDetails[$rel.UUID]
-                if (-not $trackResp) { continue }
-                $rel.Response = $trackResp
-                $rel.Artist = Get-ReleaseArtistCredit -Release $trackResp
-                # This disc's medium, not always the first (disc 2 of a set)
-                $medium = Get-ReleaseDiscMedium -Release $trackResp -DiscId $discId -TrackCount $result.TrackCount
-                if ($medium) {
-                    $rel.TrackCount = $medium.'track-count'
-                    if ($medium.tracks -and @($medium.tracks).Count -gt 0) {
-                        $rel.FirstTrack = @($medium.tracks)[0].title
-                        $rel.LastTrack = @($medium.tracks)[-1].title
-                    }
-                }
-            }
-
-            Show-QuestionHint
-            Write-Host "Multiple releases found. Select one:" -ForegroundColor Cyan
-            foreach ($rel in $releases) {
-                $info = "  $($rel.Index): "
-                if ($rel.Artist) { $info += "$($rel.Artist) - " }
-                $info += $rel.Description
-                if ($rel.TrackCount) {
-                    $info += " | $($rel.TrackCount) tracks"
-                    if ($rel.FirstTrack -and $rel.LastTrack) {
-                        $info += " (Track 1: $($rel.FirstTrack) ... Last track: $($rel.LastTrack))"
-                    }
-                }
-                Write-Host $info -ForegroundColor White
-            }
-            Write-Host ""
-
-            $validChoice = $false
-            while (-not $validChoice) {
-                $choice = Read-Host "Enter release number (1-$($releases.Count))"
-                if ($choice -match '^\d+$' -and [int]$choice -ge 1 -and [int]$choice -le $releases.Count) {
-                    $validChoice = $true
-                } else {
-                    Write-Host "Invalid choice. Please enter a number between 1 and $($releases.Count)" -ForegroundColor Yellow
-                }
-            }
-
-            $selectedIdx = [int]$choice - 1
-            $result.ReleaseChoice = $choice
-            $releaseUuid = $releases[$selectedIdx].UUID
-            $cachedRelease = $releases[$selectedIdx].Response
-            Write-Host "Selected release $choice" -ForegroundColor Green
+        Write-Host ""
+        while ($true) {
+            $choice = Read-Host "Enter release number (1-$($releases.Count))"
+            if ($choice -match '^\d{1,4}$' -and [int]$choice -ge 1 -and [int]$choice -le $releases.Count) { break }
+            Write-Host "Invalid choice. Please enter a number between 1 and $($releases.Count)" -ForegroundColor Yellow
         }
+        $selected = [int]$choice - 1
+        # cyanrip lists the releases in the same order, so this number is its -R argument
+        $result.ReleaseChoice = "$([int]$choice)"
+        Write-Host "Selected release $([int]$choice)" -ForegroundColor Green
     }
 
-    # Fallback: Query MusicBrainz API for metadata (only when cyanrip output
-    # didn't contain Album/Artist, e.g. multiple releases requiring selection)
-    try {
-        if ($cachedRelease) {
-            $response = $cachedRelease
-        } else {
-            Write-Host "Querying MusicBrainz for release details..." -ForegroundColor Yellow
-            if ($releaseUuid) {
-                $url = "https://musicbrainz.org/ws/2/release/$($releaseUuid)?inc=artist-credits+media+discids&fmt=json"
-            } else {
-                # discid endpoint returns releases by default; only artist-credits is needed as inc
-                $url = "https://musicbrainz.org/ws/2/discid/$($discId)?inc=artist-credits&fmt=json"
-            }
-            $response = Invoke-MusicBrainzRequest -Uri $url
-        }
+    $release = $releases[$selected]
+    $result.Album = "$($release.title)"
+    $result.ReleaseId = $release.id
+    $credit = Get-ReleaseArtistCredit -Release $release
+    if (-not $credit) { $credit = Get-ReleaseArtistCredit -Release $details[$release.id] }
+    if (-not $credit) { $credit = $id.Artist }
+    # "[unknown]" (no album artist) is filed under Various; see ConvertFrom-CyanripArtist.
+    $result.Artist = ConvertFrom-CyanripArtist $credit
+    $pos = Get-ReleaseDiscPosition -Release $release -DiscId $id.DiscId -TrackCount $id.TrackCount
+    $result.DiscNum = $pos.DiscNum
+    $result.TotalDiscs = $pos.TotalDiscs
 
-        # discid lookup returns releases array; direct release lookup returns the release object
-        $release = if ($response.releases) { $response.releases[0] } else { $response }
-
-        $result.Album = $release.title
-        $result.ReleaseId = $release.id
-        # Keep this disc's track names (the picker's response has them): if cyanrip's own
-        # lookup then gets a 503 at rip time, the rip runs with -N and these name the files.
-        $titles = Get-ReleaseDiscTitles -Release $release -DiscId $discId -TrackCount $result.TrackCount
-        if ($titles -and $titles.Tracks.Count -gt 0) {
-            $result.Titles = $titles
-            $result.TitlesSource = "MusicBrainz"
-        }
-        if ($release.'artist-credit' -and $release.'artist-credit'.Count -gt 0) {
-            $result.Artist = ($release.'artist-credit' | ForEach-Object { $_.name }) -join " / "
-        }
-
-        # Disc position for multi-disc albums
-        if ($release.media) {
-            $result.TotalDiscs = $release.media.Count
-            # Find which medium matches our disc ID
-            foreach ($medium in $release.media) {
-                foreach ($disc in $medium.discs) {
-                    if ($disc.id -eq $discId) {
-                        $result.DiscNum = $medium.position
-                        break
-                    }
-                }
-                if ($result.DiscNum) { break }
-            }
-            # Fallback: if only 1 medium, it's disc 1
-            if (-not $result.DiscNum -and $result.TotalDiscs -eq 1) {
-                $result.DiscNum = 1
-            }
-        }
-    } catch {
-        Write-Host "MusicBrainz API query failed: $_" -ForegroundColor Yellow
-        # Return the partial result rather than $null so a release the user already
-        # picked (ReleaseChoice) still reaches cyanrip as -R and isn't asked again.
-        return $result
+    # Keep this disc's track names: if cyanrip's own lookup then gets a 503 at rip time, the
+    # rip runs with -N and these name the files.
+    $titles = Get-ReleaseDiscTitles -Release $details[$release.id] -DiscId $id.DiscId -TrackCount $id.TrackCount
+    if ($titles -and $titles.Tracks.Count -gt 0) {
+        $result.Titles = $titles
+        $result.TitlesSource = "MusicBrainz"
+    } else {
+        # cyanrip would make the same large request at the start of the rip
+        $script:MbFullLookupFailed = $true
+        Write-Host "  Track names come later: MusicBrainz again after the rip, else CDDB / search-metadata.ps1 / Mp3tag." -ForegroundColor Gray
     }
-
+    Write-Log "Disc identified via $($id.Source): $($result.Artist) - $($result.Album) (release $($result.ReleaseId), track names: $([bool]$titles))"
     return $result
 }
 
@@ -1494,7 +1409,7 @@ function Get-RipAudioDiscLabel {
 }
 
 # Bounded, silent MusicBrainz-backed disc identification for the generic "Audio CD" case -
-# runs `cyanrip -I` (discovery only, no rip) as a real Process rather than the `&` operator
+# runs `cyanrip -I -N` (reads the disc, no network), then one small disc ID request - as a real Process rather than the `&` operator
 # so it can be killed on timeout. Async output reads are started before WaitForExit, not
 # after, so a chatty child can't deadlock on a full pipe buffer while nothing is draining it.
 # Returns "Artist - Album", "Album" alone, or $null on timeout/failure/no match - callers
@@ -1506,7 +1421,7 @@ function Get-QuickDiscIdentity {
     if (-not $cyanripCmd) { return $null }
     try {
         $psi = [System.Diagnostics.ProcessStartInfo]::new($cyanripCmd.Source)
-        $psi.Arguments = "-I -d $DriveLetter -s 0"
+        $psi.Arguments = "-I -N -d $DriveLetter -s 0"
         $psi.RedirectStandardOutput = $true
         $psi.RedirectStandardError = $true
         $psi.UseShellExecute = $false
@@ -1520,10 +1435,12 @@ function Get-QuickDiscIdentity {
             return $null
         }
         $combined = "$($stdoutTask.Result)`n$($stderrTask.Result)"
-        $album = $null
-        $artist = $null
-        if ($combined -match '(?m)^Album:\s+(.+)$') { $album = $Matches[1].Trim() }
-        if ($combined -match '(?m)^Album artist:\s+(.+)$') { $artist = ConvertFrom-CyanripArtist $Matches[1] }
+        $id = Get-DiscIdentity -CyanripOutput @($combined -split "`r?`n") -Quick -Request {
+            param($u, $d) Invoke-MusicBrainzRequest -Uri $u -RetryDelays $d -TimeoutSec 5
+        }
+        if ($id.Status -ne 'found') { return $null }
+        $album = "$($id.Releases[0].title)"
+        $artist = ConvertFrom-CyanripArtist (Get-ReleaseArtistCredit -Release $id.Releases[0])
         if ($album -and $artist) { return "$artist - $album" }
         if ($album) { return $album }
         return $null
@@ -2570,7 +2487,7 @@ try {
     # The health check is a small request and can pass while MusicBrainz is still refusing
     # the full disc lookup cyanrip makes (2026-11-22: "MusicBrainz API: OK", then cyanrip
     # 503). If discovery just saw that happen, say so now rather than after cyanrip fails.
-    if ($script:MbFullLookupFailed) { throw "cyanrip's disc lookup got 503 (MusicBrainz busy) a moment ago" }
+    if ($script:MbFullLookupFailed) { throw "MusicBrainz refused the track-name lookup a moment ago, and cyanrip makes the same request" }
     # Lightweight lookup, retried with backoff on 503 (see Invoke-MusicBrainzHealthCheck)
     Invoke-MusicBrainzHealthCheck
     Write-Host "MusicBrainz API: OK" -ForegroundColor Green
@@ -3079,21 +2996,19 @@ if ($cyanripOutputText -match "Multiple releases found" -and $cyanripOutputText 
     if ($releases.Count -gt 0) {
         # Fetch track info for each release to help differentiate versions
         Write-Host "Fetching track details for each release..." -ForegroundColor Gray
+        $pickerDiscId = if ($cyanripOutputText -match 'for DiscID\s+(\S+?):') { $Matches[1] } else { $script:KnownDiscId }
+        $pickerDetails = Get-ReleasePickerDetails -DiscId $pickerDiscId -ReleaseIds @($releases | ForEach-Object { $_.UUID })
         foreach ($rel in $releases) {
-            try {
-                $trackUrl = "https://musicbrainz.org/ws/2/release/$($rel.UUID)?inc=artist-credits+media+recordings&fmt=json"
-                $trackResp = Invoke-MusicBrainzRequest -Uri $trackUrl
-                $rel.Artist = Get-ReleaseArtistCredit -Release $trackResp
-                if ($trackResp.media -and $trackResp.media.Count -gt 0) {
-                    $medium = $trackResp.media[0]
-                    $rel.TrackCount = $medium.'track-count'
-                    if ($medium.tracks -and $medium.tracks.Count -gt 0) {
-                        $rel.FirstTrack = $medium.tracks[0].title
-                        $rel.LastTrack = $medium.tracks[-1].title
-                    }
+            $trackResp = $pickerDetails[$rel.UUID]
+            if (-not $trackResp) { continue }
+            $rel.Artist = Get-ReleaseArtistCredit -Release $trackResp
+            $medium = Get-ReleaseDiscMedium -Release $trackResp -DiscId $pickerDiscId
+            if ($medium) {
+                $rel.TrackCount = $medium.'track-count'
+                if ($medium.tracks -and @($medium.tracks).Count -gt 0) {
+                    $rel.FirstTrack = @($medium.tracks)[0].title
+                    $rel.LastTrack = @($medium.tracks)[-1].title
                 }
-            } catch {
-                # Continue without track info if API call fails
             }
         }
 
