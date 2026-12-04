@@ -90,7 +90,7 @@ Assert-Equal 'no candidates asks nothing' $true ($null -eq (Select-TrackLengthMa
 
 Write-Host "`nWiring in rip-audio.ps1" -ForegroundColor Cyan
 $src = Get-Content -LiteralPath (Join-Path $root 'rip-audio.ps1') -Raw
-Assert-Equal 'discovery keeps cyanrip''s output' $true ($src -match '\$result\.QueryOutput = \$output')
+Assert-Equal 'discovery keeps cyanrip''s offline disc read' $true ($src -match '\$result\.QueryOutput = \$id\.RawOutput')
 Assert-Equal 'the search runs before the album name prompt' $true ($src.IndexOf('Select-TrackLengthMatch -Candidates $lengthMatches') -lt $src.IndexOf('Album name (required)'))
 Assert-Equal 'a track-length pick rips with -N' $true ($src -match '(?s)if \(\$script:TrackLengthMatch -and -not \$skipMusicBrainz\) \{\s+\$skipMusicBrainz = \$true')
 
