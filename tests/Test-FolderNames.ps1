@@ -19,7 +19,7 @@ function Import-Functions([string]$Path, [string[]]$Names) {
     }
 }
 $rip = Join-Path $PSScriptRoot '..\rip-audio.ps1'
-Import-Functions $rip @('ConvertTo-SafeFolderName')
+Import-Functions $rip @('ConvertTo-SafeFolderName', 'ConvertTo-AlbumFolderName')
 
 function Test-IsAnsiSafe([string]$s) {
     $enc = [System.Text.Encoding]::GetEncoding([System.Globalization.CultureInfo]::CurrentCulture.TextInfo.ANSICodePage)
@@ -42,12 +42,29 @@ Assert-Equal 'spaces collapsed and trimmed' 'A B' (ConvertTo-SafeFolderName '  A
 Assert-Equal 'empty stays empty' '' (ConvertTo-SafeFolderName '')
 Assert-Equal 'null stays empty' '' (ConvertTo-SafeFolderName $null)
 
+Write-Host "`nConvertTo-AlbumFolderName (cyanrip cuts -D off at the first non-ASCII character)" -ForegroundColor Cyan
+Assert-Equal 'curly apostrophe (the Chris Rea album)' "God's Great Banana Skin" (ConvertTo-AlbumFolderName "God$([char]0x2019)s Great Banana Skin")
+Assert-Equal 'accent' 'Beyonce Live' (ConvertTo-AlbumFolderName "Beyonc$([char]0xE9) Live")
+Assert-Equal 'letters without an accent form' 'Aero Strasse' (ConvertTo-AlbumFolderName "$([char]0xC6)ro Stra$([char]0xDF)e".Replace([string][char]0xC6, 'Ae'))
+Assert-Equal 'o with stroke' 'Moth' (ConvertTo-AlbumFolderName "M$([char]0xF8)th")
+Assert-Equal 'curly double quotes' 'Heroes' (ConvertTo-AlbumFolderName "$([char]0x201C)Heroes$([char]0x201D)")
+Assert-Equal 'braces' 'A B' (ConvertTo-AlbumFolderName 'A {B}')
+Assert-Equal 'nothing left' 'Untitled' (ConvertTo-AlbumFolderName "$([char]0x65E5)$([char]0x672C)")
+Assert-Equal 'plain names are unchanged' "Onka's Big Moka Disc 2" (ConvertTo-AlbumFolderName "Onka's Big Moka Disc 2")
+Assert-Equal 'empty stays empty' '' (ConvertTo-AlbumFolderName '')
+$contPath = Join-Path $PSScriptRoot '..\continue-rip-audio.ps1'
+$bodies = foreach ($file in $rip, $contPath) {
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$null, [ref]$null)
+    (@($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in 'ConvertTo-SafeFolderName', 'ConvertTo-AlbumFolderName' }, $true) | ForEach-Object { $_.Extent.Text }) -join "`n") -replace '\r', ''
+}
+Assert-Equal 'continue-rip-audio.ps1 has the same two functions' $true ($bodies[0].Length -gt 500 -and $bodies[0] -ceq $bodies[1])
+
 Write-Host "`nrip-audio.ps1 uses it everywhere" -ForegroundColor Cyan
 $text = [IO.File]::ReadAllText((Resolve-Path $rip))
 Assert-Equal 'no inline copy of the old sanitiser left' 0 ([regex]::Matches($text, '\[\\u2013\\u2014\]')).Count
-Assert-Equal 'album uses it' $true ($text.Contains('$safeAlbum = ConvertTo-SafeFolderName $album'))
+Assert-Equal 'album uses the ASCII version' $true ($text.Contains('$safeAlbum = ConvertTo-AlbumFolderName $album'))
 Assert-Equal 'artist uses it' $true ($text.Contains('$safeArtist = ConvertTo-SafeFolderName $artist'))
-Assert-Equal 'version suffix uses it' $true ($text.Contains('$safeSuffix = ConvertTo-SafeFolderName $suffix'))
+Assert-Equal 'version suffix uses it' $true ($text.Contains('$safeSuffix = ConvertTo-AlbumFolderName $suffix'))
 
 Write-Host "`n$($script:Pass) passed, $($script:Fail) failed" -ForegroundColor $(if ($script:Fail) { 'Red' } else { 'Green' })
 if ($script:Fail) { exit 1 }

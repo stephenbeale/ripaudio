@@ -1927,7 +1927,25 @@ function ConvertTo-SafeFolderName {
     } catch { }
     return (($ansi -replace '[\\/:*?"<>|.-]', '') -replace '\s+', ' ').Trim()
 }
-$safeAlbum = ConvertTo-SafeFolderName $album
+
+# Album folder name, which cyanrip also gets as its -D argument. cyanrip cuts that argument
+# off at the first character outside plain ASCII: on 2026-12-04 an album with a curly
+# apostrophe (God's Great Banana Skin, U+2019) was ripped into "God" and reported as "no
+# audio files"; an accented letter does the same. So curly quotes become straight ones,
+# accents are dropped and anything else is removed. { } are cyanrip's own naming syntax.
+# Artist folders never reach cyanrip and keep their accents. The tags keep the real title.
+function ConvertTo-AlbumFolderName {
+    param([string]$Name)
+    if (-not $Name) { return "" }
+    $n = $Name -replace '[\u2018\u2019\u201B\u02BC\u2032\u0060\u00B4]', "'" -replace '[\u2010-\u2015\u2212]', '-' -replace '\u2026', '...'
+    foreach ($pair in @(0xE6, 'ae'), @(0xC6, 'AE'), @(0xF8, 'o'), @(0xD8, 'O'), @(0xDF, 'ss'), @(0x153, 'oe'), @(0x152, 'OE'), @(0x142, 'l'), @(0x141, 'L')) {
+        $n = $n.Replace([string][char]$pair[0], $pair[1])
+    }
+    $n = $n.Normalize([System.Text.NormalizationForm]::FormD) -replace '[^\x20-\x7E]', '' -replace '[{}]', ''
+    $n = ConvertTo-SafeFolderName $n
+    if ($n) { return $n } else { return "Untitled" }   # e.g. a title only in Japanese
+}
+$safeAlbum = ConvertTo-AlbumFolderName $album
 $safeArtist = ConvertTo-SafeFolderName $artist
 
 # Build output directory path
@@ -1982,7 +2000,7 @@ if ($DiscNum -eq 0 -and (Test-Path -LiteralPath $finalOutputDir) -and -not $scri
                 }
             }
             # Sanitize the suffix the same way as album/artist names
-            $safeSuffix = ConvertTo-SafeFolderName $suffix
+            $safeSuffix = ConvertTo-AlbumFolderName $suffix
 
             # Rebuild output directory with suffix appended to album name
             $safeAlbum = "$safeAlbum ($safeSuffix)"
