@@ -459,9 +459,47 @@ for ($i = 1; $i -lt $StartFromStepNumber; $i++) {
 }
 
 # ========== BUILD PATHS (mirrors rip-audio.ps1's own path construction) ==========
-$safeAlbum = (($Album -replace '[\u2013\u2014]', '-') -replace '[\\/:*?"<>|.-]', '') -replace '\s+', ' '
-$safeAlbum = $safeAlbum.Trim()
-$safeArtist = if ($Artist) { ((($Artist -replace '[\u2013\u2014]', '-') -replace '[\\/:*?"<>|.-]', '') -replace '\s+', ' ').Trim() } else { "" }
+# (both functions copied from rip-audio.ps1 - keep them identical)
+# Sanitize a name (album, artist, version suffix) for use as a directory name.
+# 1. Round-trip it through the Windows ANSI code page, with best-fit. cyanrip gets its
+#    arguments in that code page, so any character outside it reaches cyanrip changed:
+#    seen live 2026-11-25, "J to tha L<U+2010>O!" (MusicBrainz's Unicode hyphen) reached
+#    cyanrip as "L-O!", cyanrip ripped into that folder, and the check found the folder we
+#    named empty. After the round trip both sides use the same name. This covers U+2013 /
+#    U+2014 dashes too (the earlier fix for those only); a character with no best fit
+#    becomes "?" and is removed below.
+# 2. Remove illegal Windows path characters, dots (trailing dots make NTFS silently rename
+#    the folder) and hyphens. Collapse multiple spaces and trim.
+function ConvertTo-SafeFolderName {
+    param([string]$Name)
+    if (-not $Name) { return "" }
+    $ansi = $Name -replace '[\u2010-\u2015\u2212]', '-'
+    try {
+        $enc = [System.Text.Encoding]::GetEncoding([System.Globalization.CultureInfo]::CurrentCulture.TextInfo.ANSICodePage)
+        $ansi = $enc.GetString($enc.GetBytes($ansi))
+    } catch { }
+    return (($ansi -replace '[\\/:*?"<>|.-]', '') -replace '\s+', ' ').Trim()
+}
+
+# Album folder name, which cyanrip also gets as its -D argument. cyanrip cuts that argument
+# off at the first character outside plain ASCII: on 2026-12-04 an album with a curly
+# apostrophe (God's Great Banana Skin, U+2019) was ripped into "God" and reported as "no
+# audio files"; an accented letter does the same. So curly quotes become straight ones,
+# accents are dropped and anything else is removed. { } are cyanrip's own naming syntax.
+# Artist folders never reach cyanrip and keep their accents. The tags keep the real title.
+function ConvertTo-AlbumFolderName {
+    param([string]$Name)
+    if (-not $Name) { return "" }
+    $n = $Name -replace '[\u2018\u2019\u201B\u02BC\u2032\u0060\u00B4]', "'" -replace '[\u2010-\u2015\u2212]', '-' -replace '\u2026', '...'
+    foreach ($pair in @(0xE6, 'ae'), @(0xC6, 'AE'), @(0xF8, 'o'), @(0xD8, 'O'), @(0xDF, 'ss'), @(0x153, 'oe'), @(0x152, 'OE'), @(0x142, 'l'), @(0x141, 'L')) {
+        $n = $n.Replace([string][char]$pair[0], $pair[1])
+    }
+    $n = $n.Normalize([System.Text.NormalizationForm]::FormD) -replace '[^\x20-\x7E]', '' -replace '[{}]', ''
+    $n = ConvertTo-SafeFolderName $n
+    if ($n) { return $n } else { return "Untitled" }   # e.g. a title only in Japanese
+}
+$safeAlbum = ConvertTo-AlbumFolderName $Album
+$safeArtist = ConvertTo-SafeFolderName $Artist
 
 # ========== OUTPUT DRIVE (same prompt-then-validate pattern as rip-audio.ps1) ==========
 if (-not $OutputDrive) {
@@ -486,6 +524,11 @@ if ($safeArtist) {
     $finalOutputDir = "$outputDriveLetter\Music\$safeArtist\$safeAlbum"
 } else {
     $finalOutputDir = "$outputDriveLetter\Music\$safeAlbum"
+}
+# Past the rip step, an album ripped before 2026-12-04 may still be in its accented folder
+if ($StartFromStepNumber -gt 1 -and -not (Test-Path -LiteralPath $finalOutputDir)) {
+    $olderDir = Join-Path (Split-Path -Parent $finalOutputDir) (ConvertTo-SafeFolderName $Album)
+    if (Test-Path -LiteralPath $olderDir) { $finalOutputDir = $olderDir }
 }
 
 # ========== LOGGING SETUP ==========

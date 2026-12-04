@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here.
 
+## 2026-12-04 - Album Folders Cut Off at an Accent or Curly Apostrophe
+
+### Fixed
+- **"cyanrip exited with code 0 but produced no audio files" after a good 27-minute rip.** Real case: Chris Rea, God's Great Banana Skin, whose MusicBrainz title has a curly apostrophe. cyanrip cuts its folder argument off at the first non-ASCII character (checked with the installed 0.9.3: a curly apostrophe and an accented e both do it, a straight apostrophe does not), so all 11 tracks went into `Chris Rea\God` while the script checked the full name. Album folders are now plain ASCII: curly apostrophes become straight, accents are dropped (`ConvertTo-AlbumFolderName`). Artist folders and the tags are unchanged. Same in `continue-rip-audio.ps1`, which still finds older accented folders for the steps after the rip.
+
 ## 2026-11-27 - A Drive Is Busy the Moment a Rip Picks It
 
 ### Fixed
