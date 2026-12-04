@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here.
 
+## 2026-12-04 - Small MusicBrainz Lookups First
+
+### Fixed
+- **A disc MusicBrainz knew took four failed lookups before it was found.** Real case: Chris Rea, God's Great Banana Skin. Discovery started with cyanrip's own lookup, which asks for every release with its track listing. MusicBrainz refuses that large request first when it is busy (503), and the script repeated it four times, with 30 s of waiting, before trying the small disc ID lookup, which worked at once. Discovery now reads the disc with no network (`cyanrip -I -N`), asks the small questions first (disc ID, then barcode), and asks for track names only once the disc is identified. If the track names are refused, the album, artist, disc number and release ID are already known.
+- The drive listing made the same large request for every idle audio CD. It now makes one small request per disc, and the main lookup reuses the answer.
+- "Multiple releases found" during a rip with `-album` made one large request per release; it now makes one for all of them.
+- A disc found while MusicBrainz was busy now keeps its disc number ("Disc 2") and release ID, so the discs of a set no longer share a folder and track names can be looked up after the rip.
+
+### Changed
+- `Get-DiscIdentity` replaces `Get-DiscIdentityFallback`. A disc that is not in MusicBrainz is no longer reported as "busy" or asked for again.
+- tests/Test-SmallLookupsFirst.ps1 (Windows PowerShell and pwsh).
+
 ## 2026-11-27 - A Drive Is Busy the Moment a Rip Picks It
 
 ### Fixed

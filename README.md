@@ -246,8 +246,8 @@ Queue mode lets you line up multiple albums for sequential ripping. The queue is
 
 When `-album` is omitted, the script automatically detects disc metadata before ripping:
 
-1. Queries the disc with `cyanrip -I` to get the disc ID and metadata
-2. Parses Album, Artist, Disc number, and Release ID directly from cyanrip output (no extra API call needed)
+1. Reads the disc ID, track count and barcode with `cyanrip -I -N` (no network)
+2. Asks MusicBrainz small questions first (disc ID, then barcode) for the album, artist and disc number, then the larger one for track names. If MusicBrainz is too busy for the larger one, the rip still goes ahead with the right album
 3. If multiple MusicBrainz releases match, prompts you to select one
 4. For multi-disc albums (e.g. "Mothership"), appends `Disc N` to the album name
 5. Displays: `Detected: Led Zeppelin - Mothership Disc 1`
