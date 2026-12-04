@@ -154,6 +154,102 @@ function Enable-ConsoleClose {
 # Load System.Web for URL encoding (used in cover art search)
 Add-Type -AssemblyName System.Web
 
+# ========== RIP PROGRESS BAR ==========
+# The bar that stays at the top of the window while cyanrip runs (whole-disc percentage,
+# elapsed, time left), like rip-disc.ps1's MakeMKV bar. cyanrip only reports the percentage
+# of the current track, so the whole-disc figure comes from the disc's total time and the
+# length of each finished track, both of which cyanrip prints; the tracks still to come count
+# as the average of the time that is left. Keep these five functions identical in
+# rip-audio.ps1 and continue-rip-audio.ps1 (tests/Test-RipProgress.ps1 checks).
+function New-RipProgress {
+    param([string]$Title, [string[]]$CyanripArgs)
+    $listIdx = [array]::IndexOf($CyanripArgs, '-l')
+    $tracks = if ($listIdx -ge 0) { @($CyanripArgs[$listIdx + 1] -split ',' | ForEach-Object { [int]$_ }) } else { @() }
+    return @{ Title = $Title; Tracks = $tracks; DiscTracks = 0; DiscSeconds = 0; Seconds = @{}; Finished = @(); Track = 0; TrackPercent = 0.0
+        Best = 0.0; Started = $null; LastLine = $null; LastDrawn = [datetime]::MinValue; Shown = $false }
+}
+
+# Takes what the bar needs from one line of cyanrip output.
+function Update-RipProgress {
+    param($Progress, [string]$Line, [datetime]$Now = (Get-Date))
+    $Progress.LastLine = $Now
+    if ($Line -match 'track\s+(\d+).*progress\s*-\s*(\d+(?:\.\d+)?)%') {
+        $Progress.Track = [int]$Matches[1]
+        $Progress.TrackPercent = [double]$Matches[2]
+        if (-not $Progress.Started) { $Progress.Started = $Now }
+    } elseif ($Line -match 'Track\s+(\d+)\s+ripped and encoded successfully') {
+        $Progress.Finished += [int]$Matches[1]
+        $Progress.TrackPercent = 100.0
+    } elseif ($Line -match '^\s*Duration:\s+(\d+):(\d+):(\d+)' -and $Progress.Finished.Count -gt 0) {
+        $Progress.Seconds[$Progress.Finished[-1]] = [int]$Matches[1] * 3600 + [int]$Matches[2] * 60 + [int]$Matches[3]
+    } elseif ($Line -match '^Disc tracks:\s+(\d+)') {
+        $Progress.DiscTracks = [int]$Matches[1]
+    } elseif ($Line -match '^Total time:\s+(\d+):(\d+):(\d+)') {
+        $Progress.DiscSeconds = [int]$Matches[1] * 3600 + [int]$Matches[2] * 60 + [int]$Matches[3]
+    }
+}
+
+# Short human-readable duration: "45s", "12m 03s", "1h 05m"
+function Format-RipDuration {
+    param([TimeSpan]$Span)
+    if ($Span.TotalHours -ge 1) { return ("{0}h {1:00}m" -f [int][math]::Floor($Span.TotalHours), $Span.Minutes) }
+    if ($Span.TotalMinutes -ge 1) { return ("{0}m {1:00}s" -f [int][math]::Floor($Span.TotalMinutes), $Span.Seconds) }
+    return ("{0}s" -f [int][math]::Floor($Span.TotalSeconds))
+}
+
+# The bar's texts: @{ Percent; Status; Operation }, or $null before the first track starts.
+function Get-RipProgressView {
+    param($Progress, [datetime]$Now = (Get-Date))
+    if (-not $Progress.Started) { return $null }
+    $count = if ($Progress.Tracks.Count -gt 0) { $Progress.Tracks.Count } else { $Progress.DiscTracks }
+    $fraction = 0.0
+    if ($count -gt 0) {
+        $known = 0.0
+        foreach ($s in $Progress.Seconds.Values) { $known += $s }
+        $unknownOnDisc = $Progress.DiscTracks - $Progress.Seconds.Count
+        # Without a total time every track counts the same
+        $average = if ($Progress.DiscSeconds -gt $known -and $unknownOnDisc -gt 0) { ($Progress.DiscSeconds - $known) / $unknownOnDisc } else { 240.0 }
+        $done = 0.0
+        foreach ($t in $Progress.Finished) { $done += $(if ($Progress.Seconds.ContainsKey($t)) { $Progress.Seconds[$t] } else { $average }) }
+        if ($Progress.Finished -notcontains $Progress.Track) { $done += $average * $Progress.TrackPercent / 100 }
+        $total = $known + $average * [math]::Max(0, $count - $Progress.Seconds.Count)
+        if ($total -gt 0) { $fraction = [math]::Min(1.0, $done / $total) }
+    }
+    # A track longer or shorter than the average corrects the figure; never show it going back
+    $Progress.Best = [math]::Max($Progress.Best, $fraction)
+    $fraction = $Progress.Best
+
+    $elapsed = $Now - $Progress.Started
+    $left = "calculating..."
+    if ($fraction -ge 0.01 -and $elapsed.TotalSeconds -ge 20) {
+        $remaining = [TimeSpan]::FromSeconds($elapsed.TotalSeconds * (1 - $fraction) / $fraction)
+        $left = "~$(Format-RipDuration $remaining) (about $(($Now + $remaining).ToString('HH:mm')))"
+    }
+    $percent = [int][math]::Floor($fraction * 100)
+    $operation = "Track $($Progress.Track)$(if ($Progress.DiscTracks) { " of $($Progress.DiscTracks)" }) - $([int][math]::Floor($Progress.TrackPercent))%"
+    $quiet = $Now - $Progress.LastLine
+    if ($quiet.TotalSeconds -ge 30) { $operation += " - nothing from the drive for $(Format-RipDuration $quiet)" }
+    return @{ Percent = $percent; Status = "Disc $percent% | Elapsed $(Format-RipDuration $elapsed) | Left $left"; Operation = $operation }
+}
+
+# Draws the bar, at most once a second, or removes it (-Hide). Hide it before every
+# Write-Host: in Windows PowerShell 5.1 under Windows Terminal a line written while the bar
+# is drawn leaves a dead copy of the bar in the scrollback. The next call draws it again.
+function Show-RipProgress {
+    param($Progress, [switch]$Hide)
+    if ($Hide) {
+        if ($Progress.Shown) { Write-Progress -Id 1 -Activity "Ripping" -Completed; $Progress.Shown = $false }
+        return
+    }
+    $now = Get-Date
+    if ($Progress.Shown -and ($now - $Progress.LastDrawn).TotalSeconds -lt 1) { return }
+    $view = Get-RipProgressView -Progress $Progress -Now $now
+    if (-not $view) { return }
+    Write-Progress -Id 1 -Activity "Ripping $($Progress.Title)" -Status $view.Status -PercentComplete $view.Percent -CurrentOperation $view.Operation
+    $Progress.LastDrawn = $now
+    $Progress.Shown = $true
+}
+
 # ========== HELPER FUNCTIONS ==========
 function Test-TrackIntegrity {
     param([string]$FilePath)
@@ -2852,6 +2948,7 @@ function Start-CyanripWithErrorDetection {
     # a 10% boundary so the console stays informative without being spammy.
     $progressTrack = -1
     $progressBucket = -1
+    $ripProgress = New-RipProgress -Title "$album ($driveLetter)" -CyanripArgs $CyanripArgs
 
     while (-not ($proc.HasExited -and $stdoutEof -and $stderrEof)) {
         $anyRead = $false
@@ -2878,6 +2975,7 @@ function Start-CyanripWithErrorDetection {
             $anyRead = $true
             $lastActivityTime = Get-Date
             [void]$outputLines.Add($line)
+            Update-RipProgress -Progress $ripProgress -Line $line
 
             # Collapse cyanrip's per-sector progress ticker down to one line
             # per 10% milestone per track. Suppress the 0-9% bucket -- at
@@ -2899,6 +2997,7 @@ function Start-CyanripWithErrorDetection {
                 }
             }
             if (-not $suppress) {
+                Show-RipProgress -Progress $ripProgress -Hide
                 Write-Host $line
             }
 
@@ -2915,6 +3014,7 @@ function Start-CyanripWithErrorDetection {
 
             if ($consecutiveCdioErrors -ge $cdioErrorThreshold) {
                 $failedTrack = $lastCompletedTrack + 1
+                Show-RipProgress -Progress $ripProgress -Hide
                 Write-Host "`n*** CDIO ERROR: Track $failedTrack is unreadable -- skipping ***" -ForegroundColor Red
                 Write-Log "Track ${failedTrack}: unreadable (cdio error threshold exceeded) -- killing cyanrip"
                 $killedDueToErrors = $true
@@ -2929,9 +3029,13 @@ function Start-CyanripWithErrorDetection {
 
         if ($killedDueToErrors) { break }
 
+        # Redrawn once a second even when cyanrip is silent, and as soon as a burst of lines ends
+        if (-not $anyRead -or ((Get-Date) - $ripProgress.LastDrawn).TotalSeconds -ge 1) { Show-RipProgress -Progress $ripProgress }
+
         if (-not $anyRead) {
             if (-not $proc.HasExited -and ((Get-Date) - $lastActivityTime).TotalMinutes -ge $silenceTimeoutMinutes) {
                 $failedTrack = $lastCompletedTrack + 1
+                Show-RipProgress -Progress $ripProgress -Hide
                 Write-Host "`n*** SILENCE TIMEOUT: no cyanrip output for $silenceTimeoutMinutes minute(s) -- likely stuck on track $failedTrack -- killing ***" -ForegroundColor Red
                 Write-Log "Silence timeout: no cyanrip output for $silenceTimeoutMinutes minute(s) after track $lastCompletedTrack -- killing cyanrip (likely stuck on track $failedTrack)"
                 $killedDueToErrors = $true
@@ -2943,6 +3047,7 @@ function Start-CyanripWithErrorDetection {
         }
     }
 
+    Show-RipProgress -Progress $ripProgress -Hide
     return @{
         ExitCode = $proc.ExitCode
         Output = $outputLines.ToArray()

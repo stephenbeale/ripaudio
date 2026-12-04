@@ -7,6 +7,12 @@ All notable changes to this project are documented here.
 ### Changed
 - The "More free tools by me" section of the end-of-run box (`rip-audio.ps1`, `continue-rip-audio.ps1`, `search-metadata.ps1`, `audit-metadata.ps1` and `undo-metadata.ps1`) no longer lists Waffley. It now shows ripdisc and Flyweight. The box is still 72 columns and every row is the same width in Windows PowerShell 5.1 and pwsh.
 
+## 2026-12-04 - Progress Bar While Ripping
+
+### Added
+- **A bar stays at the top of the window while cyanrip runs**, like rip-disc.ps1's MakeMKV bar: whole-disc percentage, elapsed time, time left with the expected finish time, and the current track. cyanrip only reports the current track, so the disc figure is worked out from the disc's total time and the length of each finished track. It updates every second, and says so when the drive has sent nothing for 30 seconds. The 10% lines per track are still printed. Same in `continue-rip-audio.ps1`. The time covers the cyanrip run only, not cover art; after an automatic resume it starts again for the remaining tracks.
+- tests/Test-RipProgress.ps1 (Windows PowerShell and pwsh).
+
 ## 2026-11-27 - A Drive Is Busy the Moment a Rip Picks It
 
 ### Fixed
