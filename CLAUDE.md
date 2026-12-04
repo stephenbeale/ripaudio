@@ -81,6 +81,32 @@ MusicBrainz lookup is automatic - cyanrip will query MusicBrainz for disc metada
 
 ## Session Notes
 
+### 2026-12-04 - Small lookups first, progress bar, ASCII album folders (PRs #183, #184, #185 open; master = ab6cbbe)
+
+**Triggers:** a Chris Rea CD made many failed MusicBrainz 503 lookups; the user wanted small lookups first, a persistent progress overlay, and an explanation of "cyanrip exited with code 0 but produced no audio files". None of the PRs below is merged.
+
+- **#183** `fix/small-lookups-first` (b5c2046, worktree `ripaudio-small-lookups`): `Get-DiscIdentity` (found / unknown / busy / nodisc) looks up the disc ID, then the barcode, with small requests; track names are fetched only after the disc is identified; the drive list uses `cyanrip -I -N` plus one small request. Test-SmallLookupsFirst 29/29.
+- **#184** `feature/rip-progress-bar` (6a8eaf8, worktree `ripaudio-progress`): Write-Progress bar with disc %, elapsed, time left / finish clock, current track, and a note when the drive is silent for 30 s or more; in rip-audio.ps1 and continue-rip-audio.ps1. Test-RipProgress 24/24.
+- **#185** `fix/album-folder-ascii` (97f7390, worktree `ripaudio-folder-name`): cyanrip 0.9.3 cuts `-D` at the first non-ASCII character (U+2019 in "God's" gave folder "God"), so album folders are now plain ASCII; artist folders and tags keep accents. Test-FolderNames 27/27.
+- **Draft #180** `fix/stage-tracks-locally` (408fdfd), earlier work (staging needs per-track cyanrip runs).
+- **Local combined branch (NOT pushed):** `integration/open-prs` (5e5ccfe) = #180 + #183 + #185 + #184; all 10 test files pass in powershell and pwsh; live lookups about 2 s per disc. The main checkout is on it and the user runs rips from it. Undo: `git switch fix/stage-tracks-locally`.
+- **Merge notes:** the PRs conflict in CHANGELOG.md (keep all entries); #184 with #180 also conflicts in both scripts (already resolved in `integration/open-prs`: the progress-bar hide goes before the staging sweep).
+- **Facts:** MusicBrainz refuses large `inc=...+recordings` requests (cyanrip's own too) with 503 first when busy; small disc ID requests mostly get through. Audio files stay 0 bytes until the whole disc is finished (that is the "exited with code 0 but no audio files" message's cause when the rip is cut short).
+- **Not yet seen on a real disc:** small-lookup discovery, the progress bar, an ASCII album folder in a full rip, Disc 2 folder naming.
+
+**Rips this session:** Bryan Adams "So Far So Good" completed normally (14 tracks). Toploader "Onka's Big Moka" was ripping in D: with the OLD code and `-N` when last checked; outcome unknown.
+
+**PENDING, user has not approved:** Chris Rea "God's Great Banana Skin" does NOT need re-ripping. 11 good FLACs (0 ripping errors, pass `flac -t`) are in `F:\Music\Chris Rea\God\` as `NN - Unknown track.flac` with `Unknown disc (4509).cue/.log`; the curly-apostrophe folder `F:\Music\Chris Rea\God’s Great Banana Skin\` held only `.discid` when last listed. Disc ID a2mpuFkIj1QZU3c3ZFxna7nwV4Y-, MusicBrainz release 8bf23fbc-43e7-4bb7-a7d4-2b713fd16790 (GB 1992-11, 11 tracks), barcode 4509909950202. Job: move to `God's Great Banana Skin` (straight apostrophe), name and tag, remove the two leftover folders.
+
+### 2026-12-04 - NEXT SESSION items
+
+1. Chris Rea move/tag (needs the user's OK).
+2. Check the Toploader rip: folder, names, tags.
+3. Real-disc checks listed above.
+4. Merge #180, #183, #184, #185 when the user wants (CHANGELOG conflicts: keep all entries); then retire local `integration/open-prs`.
+5. Open ripaudio PRs also include #181 (BMC badge) and #182 (end-screen Waffley/ripdisc drop, goes with ripdisc #210).
+6. Carry forward the 2026-11-27 and older lists.
+
 ### 2026-11-27 - Pure Guitar Moods: [unknown] artist, Various folder, sibling-disc lookup (PRs #173-#178; master = 7b16ab2)
 
 All MERGED (#173-#175 earlier, #177 end screen and #178 drive claims later the same day). **None run on a real rip yet** (Discs 3 and 4 were already ripping on older code).
