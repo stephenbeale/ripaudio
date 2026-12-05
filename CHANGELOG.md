@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here.
 
+## 2026-12-08 - Release Picker as a Table
+
+### Changed
+- **"Multiple releases found" is a bordered table.** It used to be one long line per release (Morrissey, Vauxhall and I: six releases, hard to compare). Values that are the same on every release (artist, album, first and last track) are printed once above the table; #, Country, Year (year only) and Tracks (just the number) are columns, plus Album / track names when they differ and Notes (MusicBrainz disambiguation) when any release has one. Long cells wrap within their column to fit the console. New `Format-ReleaseTable` and `Split-CellText`; tests/Test-ReleaseTable.ps1 14/14 (Windows PowerShell and pwsh). Not yet seen on a real multi-release disc.
+
 ## 2026-12-07 - Small MusicBrainz Lookups First (and the Track-Length Search Joined to Them)
 
 ### Fixed

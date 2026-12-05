@@ -960,24 +960,29 @@ function Get-DiscMetadata {
     if ($releases.Count -gt 1) {
         Show-QuestionHint
         Write-Host "Multiple releases found. Select one:" -ForegroundColor Cyan
-        for ($i = 0; $i -lt $releases.Count; $i++) {
+        $pickRows = @(for ($i = 0; $i -lt $releases.Count; $i++) {
             $rel = $releases[$i]
-            $credit = Get-ReleaseArtistCredit -Release $rel
-            $info = "  $($i + 1): "
-            if ($credit) { $info += "$credit - " }
-            $info += "$($rel.title)"
-            if ($rel.disambiguation) { $info += " ($($rel.disambiguation))" }
-            if ($rel.country) { $info += " ($($rel.country))" }
-            if ($rel.date) { $info += " ($($rel.date))" }
             # This disc's medium, not always the first (disc 2 of a set)
             $source = if ($details[$rel.id]) { $details[$rel.id] } else { $rel }
             $medium = Get-ReleaseDiscMedium -Release $source -DiscId $id.DiscId -TrackCount $id.TrackCount
-            if ($medium) {
-                $info += " | $($medium.'track-count') tracks"
-                $names = @($medium.tracks | Where-Object { $_ })
-                if ($names.Count -gt 0) { $info += " (Track 1: $($names[0].title) ... Last track: $($names[-1].title))" }
+            $names = @(if ($medium) { $medium.tracks | Where-Object { $_ } })
+            [pscustomobject]@{
+                Number  = $i + 1
+                Artist  = "$(Get-ReleaseArtistCredit -Release $rel)"
+                Album   = "$($rel.title)"
+                Country = "$($rel.country)"
+                Year    = if ("$($rel.date)" -match '^(\d{4})') { $Matches[1] } else { "" }
+                Tracks  = if ($medium) { "$($medium.'track-count')" } else { "" }
+                First   = if ($names.Count -gt 0) { "$($names[0].title)" } else { "" }
+                Last    = if ($names.Count -gt 0) { "$($names[-1].title)" } else { "" }
+                Notes   = "$($rel.disambiguation)"
             }
-            Write-Host $info -ForegroundColor White
+        })
+        $consoleWidth = 120
+        try { if ($Host.UI.RawUI.WindowSize.Width -gt 40) { $consoleWidth = $Host.UI.RawUI.WindowSize.Width - 1 } } catch { }
+        foreach ($line in @(Format-ReleaseTable -Rows $pickRows -MaxWidth $consoleWidth)) {
+            $colour = if ($line.Kind -eq 'border') { 'DarkGray' } elseif ($line.Kind -eq 'heading') { 'Cyan' } elseif ($line.Kind -eq 'common') { 'Gray' } else { 'White' }
+            Write-Host $line.Text -ForegroundColor $colour
         }
         Write-Host ""
         while ($true) {
@@ -1055,6 +1060,79 @@ function Write-Log {
         $entry = "[$timestamp] $Message"
         Add-Content -LiteralPath $script:LogFile -Value $entry
     }
+}
+
+# Splits text into pieces no longer than -Width, breaking at a space when there is one in
+# the second half of the piece (a long word is cut hard).
+function Split-CellText {
+    param([string]$Text, [int]$Width)
+    $Text = "$Text"
+    if ($Width -lt 1 -or $Text.Length -le $Width) { return ,@($Text) }
+    $pieces = [System.Collections.Generic.List[string]]::new()
+    while ($Text.Length -gt $Width) {
+        $cut = $Text.LastIndexOf(' ', $Width)
+        if ($cut -lt [int]($Width / 2)) { $cut = $Width }
+        $pieces.Add($Text.Substring(0, $cut).TrimEnd())
+        $Text = $Text.Substring($cut).TrimStart()
+    }
+    if ($Text) { $pieces.Add($Text) }
+    return ,@($pieces)
+}
+
+# The "Multiple releases found" list as a bordered ASCII table (2026-12-05: one long line per
+# release was hard to compare). -Rows have Number, Artist, Album, Country, Year, Tracks,
+# First, Last, Notes. A column whose value is the same on every row (artist, album, first /
+# last track, usually) is said once above the table instead, one line each. #, Country,
+# Year and Tracks are always columns; a column empty on every row is dropped. Long cells
+# wrap within their column so the table fits -MaxWidth. Returns lines: Kind = common / border / heading
+# / row, and Text.
+function Format-ReleaseTable {
+    param([object[]]$Rows = @(), [int]$MaxWidth = 120)
+    $Rows = @($Rows | Where-Object { $_ })
+    $cols = @(
+        @{ Key = 'Number';  Head = '#';           Fixed = $true;  Common = $null }
+        @{ Key = 'Artist';  Head = 'Artist';      Fixed = $false; Common = 'Artist' }
+        @{ Key = 'Album';   Head = 'Album';       Fixed = $false; Common = 'Album' }
+        @{ Key = 'Country'; Head = 'Country';     Fixed = $true;  Common = $null }
+        @{ Key = 'Year';    Head = 'Year';        Fixed = $true;  Common = $null }
+        @{ Key = 'Tracks';  Head = 'Tracks';      Fixed = $true;  Common = $null }
+        @{ Key = 'First';   Head = 'First track'; Fixed = $false; Common = 'First track' }
+        @{ Key = 'Last';    Head = 'Last track';  Fixed = $false; Common = 'Last track' }
+        @{ Key = 'Notes';   Head = 'Notes';       Fixed = $false; Common = $null }
+    )
+    $lines = [System.Collections.Generic.List[object]]::new()
+    $add = { param($kind, $text) $lines.Add([pscustomobject]@{ Kind = $kind; Text = $text }) }
+    $common = [System.Collections.Generic.List[string]]::new()
+    $shown = @(foreach ($c in $cols) {
+        $values = @($Rows | ForEach-Object { "$($_.($c.Key))".Trim() })
+        $distinct = @($values | Sort-Object -Unique)
+        if (@($values | Where-Object { $_ }).Count -eq 0) { continue }
+        if ($c.Common -and $Rows.Count -gt 1 -and $distinct.Count -eq 1) { $common.Add("$($c.Common): $($distinct[0])"); continue }
+        $width = (@($values + $c.Head) | ForEach-Object { $_.Length } | Measure-Object -Maximum).Maximum
+        @{ Key = $c.Key; Head = $c.Head; Fixed = $c.Fixed; Width = [int]$width }
+    })
+    foreach ($c in $common) { & $add 'common' "  $c" }
+    # "| " + cells joined by " | " + " |" = sum of widths + 3 per column + 1
+    $total = { (@($shown | ForEach-Object { $_.Width }) | Measure-Object -Sum).Sum + 3 * $shown.Count + 1 }
+    while ((& $total) -gt $MaxWidth) {
+        $widest = @($shown | Where-Object { -not $_.Fixed -and $_.Width -gt [math]::Max(12, $_.Head.Length) } | Sort-Object { $_.Width } -Descending | Select-Object -First 1)
+        if ($widest.Count -eq 0) { break }
+        $widest[0].Width--
+    }
+    $border = '+' + (($shown | ForEach-Object { '-' * ($_.Width + 2) }) -join '+') + '+'
+    $fmt = { param([string[]]$cells) '| ' + (@(for ($k = 0; $k -lt $shown.Count; $k++) { $cells[$k].PadRight($shown[$k].Width) }) -join ' | ') + ' |' }
+    & $add 'border' $border
+    & $add 'heading' (& $fmt @($shown | ForEach-Object { $_.Head }))
+    & $add 'border' $border
+    foreach ($r in $Rows) {
+        $pieces = @(foreach ($c in $shown) { ,(Split-CellText -Text "$($r.($c.Key))".Trim() -Width $c.Width) })
+        $height = (@($pieces | ForEach-Object { $_.Count }) | Measure-Object -Maximum).Maximum
+        for ($h = 0; $h -lt $height; $h++) {
+            & $add 'row' (& $fmt @(foreach ($p in $pieces) { if ($h -lt $p.Count) { "$($p[$h])" } else { '' } }))
+        }
+    }
+    & $add 'border' $border
+    return @($lines)
 }
 
 # Shown before any interactive prompt so the user knows input is still
