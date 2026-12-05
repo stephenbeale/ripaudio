@@ -81,6 +81,19 @@ MusicBrainz lookup is automatic - cyanrip will query MusicBrainz for disc metada
 
 ## Session Notes
 
+### 2026-12-05 - Release picker as a table (PR #187 open, stacked on #183)
+
+**PR #187 OPEN** (`feature/release-picker-table`, stacked on #183 `fix/small-lookups-first`): "Multiple releases found" is a bordered ASCII table (`Format-ReleaseTable`, `Split-CellText`). Values identical on every release (artist, album, first/last track) print once above, one line each; columns #, Country, Year (year only), Tracks (number only), plus Album/track names when they differ and Notes (disambiguation) when any has one; long cells wrap to the console width. Real case: Morrissey - Vauxhall and I, 6 releases. Follow-up commit: a single matching release is shown as a one-row table "Release found in MusicBrainz:" (no # column) before the rip. Trigger: Voodoo Child: The Jimi Hendrix Collection Disc 1, where MusicBrainz has exactly 1 release for the disc ID (GB 2002 special edition), so no picker appeared; cyanrip then got a 503 and [C] continued with the saved 19 track names. tests/Test-ReleaseTable.ps1 16/16; all 9 test files pass in both shells. **Not seen on a real disc.**
+**Local only:** `feature/release-picker-table` was being merged into the local `integration/open-prs` (NOT pushed; never push it) so the next real rip uses it. At close that merge was mid-way in the main checkout (conflict in CHANGELOG.md, staged files from the merge); another agent may have been finishing it. Check `git status` there before doing anything.
+**Open PRs at close:** #180, #181, #183, #184, #185, #186 (2026-12-04 notes), #187.
+
+### 2026-12-05 - NEXT SESSION items
+
+1. See the release table (multi-release and single-release) on a real CD, tick #187's last box; merge #183, retarget #187 to master, merge.
+2. Check the `integration/open-prs` merge state in the main checkout (see above); finish or abort it.
+3. Review/merge the other open PRs (#180, #181, #184, #185, #186).
+4. Carry forward earlier NEXT SESSION lists unchanged.
+
 ### 2026-11-27 - Pure Guitar Moods: [unknown] artist, Various folder, sibling-disc lookup (PRs #173-#178; master = 7b16ab2)
 
 All MERGED (#173-#175 earlier, #177 end screen and #178 drive claims later the same day). **None run on a real rip yet** (Discs 3 and 4 were already ripping on older code).
