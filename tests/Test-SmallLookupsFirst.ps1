@@ -13,7 +13,7 @@ function Assert-Equal($Name, $Expected, $Actual) {
 $scriptPath = Join-Path $PSScriptRoot '..\rip-audio.ps1'
 $source = Get-Content -LiteralPath $scriptPath -Raw -Encoding UTF8
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$null, [ref]$null)
-$wanted = 'Get-DiscIdentity', 'Get-ReleaseDiscPosition', 'Get-DiscMetadata', 'Get-ReleasePickerDetails', 'Get-ReleaseDiscMedium',
+$wanted = 'Split-CellText', 'Format-ReleaseTable', 'Get-DiscIdentity', 'Get-ReleaseDiscPosition', 'Get-DiscMetadata', 'Get-ReleasePickerDetails', 'Get-ReleaseDiscMedium',
     'Get-ReleaseDiscTitles', 'Get-ReleaseArtistCredit', 'ConvertFrom-CyanripArtist'
 foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $wanted }, $true)) {
     . ([scriptblock]::Create($fn.Extent.Text))
