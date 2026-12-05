@@ -203,11 +203,13 @@ function Show-CoffeeBadge {
     & $blank
     # --- other tools ---
     $icons = @{
+        ripdisc   = @("  .---.", " / (o) \", " \     /", "  '---'")
         ripaudio  = @("  .---,", "  |   |", " _|  _|", "(_) (_)")
         Flyweight = @(".-----.", "|o|=|o|", "|o|=|o|", "'-----'")
     }
     foreach ($p in @(
-        ,@("Flyweight", "Cut, annotate and export YouTube videos", "https://github.com/stephenbeale/flyweight")
+        @("ripdisc", "Rip DVDs and Blu-rays to MP4, titles looked up", "https://github.com/stephenbeale/ripdisc"),
+        @("Flyweight", "Cut, annotate and export YouTube videos", "https://github.com/stephenbeale/flyweight")
     )) {
         $ic = $icons[$p[0]]
         & $row $ic[0] 'DarkGreen' $p[0] 'Green'

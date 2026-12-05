@@ -2,10 +2,10 @@
 
 All notable changes to this project are documented here.
 
-## 2026-11-29 - End Screen: Waffley and ripdisc Removed From the Other-Tools List
+## 2026-11-29 - End Screen: Waffley Removed From the Other-Tools List
 
 ### Changed
-- The "More free tools by me" section of the end-of-run box (`rip-audio.ps1`, `continue-rip-audio.ps1`, `search-metadata.ps1`, `audit-metadata.ps1` and `undo-metadata.ps1`) no longer lists Waffley or ripdisc. It now shows Flyweight only. The box is still 72 columns and every row is the same width in Windows PowerShell 5.1 and pwsh.
+- The "More free tools by me" section of the end-of-run box (`rip-audio.ps1`, `continue-rip-audio.ps1`, `search-metadata.ps1`, `audit-metadata.ps1` and `undo-metadata.ps1`) no longer lists Waffley. It now shows ripdisc and Flyweight. The box is still 72 columns and every row is the same width in Windows PowerShell 5.1 and pwsh.
 
 ## 2026-11-27 - A Drive Is Busy the Moment a Rip Picks It
 
