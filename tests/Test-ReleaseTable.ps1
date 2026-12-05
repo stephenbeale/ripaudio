@@ -47,11 +47,13 @@ Assert-Equal 'fits the width' $true ((@($t2 | Where-Object { $_.Kind -ne 'common
 Assert-Equal 'a long album wraps onto more lines' $true (@($t2 | Where-Object { $_.Kind -eq 'row' }).Count -gt 2)
 $t3 = @(Format-ReleaseTable -Rows @((New-Row 1 'US' '1994')) -MaxWidth 120)
 Assert-Equal 'a single row keeps every value in the table' 0 @($t3 | Where-Object { $_.Kind -eq 'common' }).Count
+Assert-Equal 'a single row has no # column' '| Artist    | Album          | Country | Year | Tracks | First track          | Last track |' @($t3 | Where-Object { $_.Kind -eq 'heading' })[0].Text
 
 Write-Host "`nrip-audio.ps1 wiring" -ForegroundColor Cyan
 $src = [IO.File]::ReadAllText((Resolve-Path $ripAudio))
 Assert-Equal 'the picker prints the table' $true ($src.Contains('Format-ReleaseTable -Rows $pickRows'))
 Assert-Equal 'year only, from the release date' $true ($src.Contains('Year    = if ("$($rel.date)" -match ''^(\d{4})'')'))
+Assert-Equal 'a single release is shown too' $true ($src.Contains("if (`$releases.Count -eq 1) {`r`n        Write-Host `"Release found in MusicBrainz:`""))
 Assert-Equal 'the old one-line format is gone' $false ($src.Contains('Last track: $($names[-1].title))'))
 
 Write-Host "`n$script:Pass passed, $script:Fail failed" -ForegroundColor $(if ($script:Fail) { 'Red' } else { 'Green' })
