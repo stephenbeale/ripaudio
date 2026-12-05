@@ -956,34 +956,46 @@ function Get-DiscMetadata {
     if ($DetailsRequest) { $detailArgs.Request = $DetailsRequest }
     $details = Get-ReleasePickerDetails @detailArgs
 
-    $selected = 0
-    if ($releases.Count -gt 1) {
-        Show-QuestionHint
-        Write-Host "Multiple releases found. Select one:" -ForegroundColor Cyan
-        $pickRows = @(for ($i = 0; $i -lt $releases.Count; $i++) {
-            $rel = $releases[$i]
-            # This disc's medium, not always the first (disc 2 of a set)
-            $source = if ($details[$rel.id]) { $details[$rel.id] } else { $rel }
-            $medium = Get-ReleaseDiscMedium -Release $source -DiscId $id.DiscId -TrackCount $id.TrackCount
-            $names = @(if ($medium) { $medium.tracks | Where-Object { $_ } })
-            [pscustomobject]@{
-                Number  = $i + 1
-                Artist  = "$(Get-ReleaseArtistCredit -Release $rel)"
-                Album   = "$($rel.title)"
-                Country = "$($rel.country)"
-                Year    = if ("$($rel.date)" -match '^(\d{4})') { $Matches[1] } else { "" }
-                Tracks  = if ($medium) { "$($medium.'track-count')" } else { "" }
-                First   = if ($names.Count -gt 0) { "$($names[0].title)" } else { "" }
-                Last    = if ($names.Count -gt 0) { "$($names[-1].title)" } else { "" }
-                Notes   = "$($rel.disambiguation)"
-            }
-        })
-        $consoleWidth = 120
-        try { if ($Host.UI.RawUI.WindowSize.Width -gt 40) { $consoleWidth = $Host.UI.RawUI.WindowSize.Width - 1 } } catch { }
-        foreach ($line in @(Format-ReleaseTable -Rows $pickRows -MaxWidth $consoleWidth)) {
+    # Every release as a table row: the picker when there are several, and a one-row table
+    # when there is only one, so the release used is seen before the rip starts (2026-12-05:
+    # Voodoo Child had a single match and it was used without showing what it was).
+    $pickRows = @(for ($i = 0; $i -lt $releases.Count; $i++) {
+        $rel = $releases[$i]
+        # This disc's medium, not always the first (disc 2 of a set)
+        $source = if ($details[$rel.id]) { $details[$rel.id] } else { $rel }
+        $medium = Get-ReleaseDiscMedium -Release $source -DiscId $id.DiscId -TrackCount $id.TrackCount
+        $names = @(if ($medium) { $medium.tracks | Where-Object { $_ } })
+        [pscustomobject]@{
+            Number  = $i + 1
+            Artist  = "$(Get-ReleaseArtistCredit -Release $rel)"
+            Album   = "$($rel.title)"
+            Country = "$($rel.country)"
+            Year    = if ("$($rel.date)" -match '^(\d{4})') { $Matches[1] } else { "" }
+            Tracks  = if ($medium) { "$($medium.'track-count')" } else { "" }
+            First   = if ($names.Count -gt 0) { "$($names[0].title)" } else { "" }
+            Last    = if ($names.Count -gt 0) { "$($names[-1].title)" } else { "" }
+            Notes   = "$($rel.disambiguation)"
+        }
+    })
+    $consoleWidth = 120
+    try { if ($Host.UI.RawUI.WindowSize.Width -gt 40) { $consoleWidth = $Host.UI.RawUI.WindowSize.Width - 1 } } catch { }
+    $releaseTable = @(Format-ReleaseTable -Rows $pickRows -MaxWidth $consoleWidth)
+    $showReleaseTable = {
+        foreach ($line in $releaseTable) {
             $colour = if ($line.Kind -eq 'border') { 'DarkGray' } elseif ($line.Kind -eq 'heading') { 'Cyan' } elseif ($line.Kind -eq 'common') { 'Gray' } else { 'White' }
             Write-Host $line.Text -ForegroundColor $colour
         }
+    }
+
+    $selected = 0
+    if ($releases.Count -eq 1) {
+        Write-Host "Release found in MusicBrainz:" -ForegroundColor Cyan
+        & $showReleaseTable
+    }
+    if ($releases.Count -gt 1) {
+        Show-QuestionHint
+        Write-Host "Multiple releases found. Select one:" -ForegroundColor Cyan
+        & $showReleaseTable
         Write-Host ""
         while ($true) {
             $choice = Read-Host "Enter release number (1-$($releases.Count))"
@@ -1107,6 +1119,7 @@ function Format-ReleaseTable {
         $values = @($Rows | ForEach-Object { "$($_.($c.Key))".Trim() })
         $distinct = @($values | Sort-Object -Unique)
         if (@($values | Where-Object { $_ }).Count -eq 0) { continue }
+        if ($c.Key -eq 'Number' -and $Rows.Count -eq 1) { continue }   # one release: nothing to pick
         if ($c.Common -and $Rows.Count -gt 1 -and $distinct.Count -eq 1) { $common.Add("$($c.Common): $($distinct[0])"); continue }
         $width = (@($values + $c.Head) | ForEach-Object { $_.Length } | Measure-Object -Maximum).Maximum
         @{ Key = $c.Key; Head = $c.Head; Fixed = $c.Fixed; Width = [int]$width }
