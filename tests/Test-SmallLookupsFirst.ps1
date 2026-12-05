@@ -13,7 +13,7 @@ function Assert-Equal($Name, $Expected, $Actual) {
 $scriptPath = Join-Path $PSScriptRoot '..\rip-audio.ps1'
 $source = Get-Content -LiteralPath $scriptPath -Raw -Encoding UTF8
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$null, [ref]$null)
-$wanted = 'Split-CellText', 'Format-ReleaseTable', 'Get-DiscIdentity', 'Get-ReleaseDiscPosition', 'Get-DiscMetadata', 'Get-ReleasePickerDetails', 'Get-ReleaseDiscMedium',
+$wanted = 'Split-CellText', 'Format-ReleaseTable', 'ConvertTo-PlainPunctuation', 'Group-LookalikeReleases', 'Get-DiscIdentity', 'Get-ReleaseDiscPosition', 'Get-DiscMetadata', 'Get-ReleasePickerDetails', 'Get-ReleaseDiscMedium',
     'Get-ReleaseDiscTitles', 'Get-ReleaseArtistCredit', 'ConvertFrom-CyanripArtist'
 foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $wanted }, $true)) {
     . ([scriptblock]::Create($fn.Extent.Text))
@@ -99,6 +99,18 @@ Assert-Equal 'track names refused: the rip is told' $true $script:MbFullLookupFa
 function Read-Host { '2' }
 $m = Get-DiscMetadata -DriveLetter 'D:' -Identity (New-Identity @((New-Release 'a' 'Chris Rea' $one), (New-Release 'b' 'Chris Rea' $one))) -DetailsRequest $withNames 6>$null
 Assert-Equal 'picked release reaches cyanrip as -R 2' '2|b' "$($m.ReleaseChoice)|$($m.ReleaseId)"
+# Look-alike releases (2026-12-05, Rod Stewart): same tracks, only the dots and the country
+# differ - no question, the plain-dots release is used and its own number goes to cyanrip
+function New-Lookalike($Id, $Title, $Country) { $r = New-Release $Id 'Rod Stewart' $one -Titles; $r.title = $Title; $r.country = $Country; $r }
+$ellTitle = "Still the Same$([char]0x2026) Great"
+$lookalikes = { param($u, $d) [pscustomobject]@{ releases = @((New-Lookalike 'x' $ellTitle 'XE'), (New-Lookalike 'g' 'Still the Same... Great' 'GB')) } }
+function Read-Host { throw 'no question expected for look-alike releases' }
+$m = Get-DiscMetadata -DriveLetter 'D:' -Identity (New-Identity @((New-Lookalike 'x' $ellTitle 'XE'), (New-Lookalike 'g' 'Still the Same... Great' 'GB'))) -DetailsRequest $lookalikes 6>$null
+Assert-Equal 'look-alikes: no question, plain-dots release used as -R 2' '2|g|Still the Same... Great' "$($m.ReleaseChoice)|$($m.ReleaseId)|$($m.Album)"
+$m = Get-DiscMetadata -DriveLetter 'D:' -Identity (New-Identity (New-Lookalike 'x' $ellTitle 'XE')) -DetailsRequest $lookalikes 6>$null
+Assert-Equal 'a lone release with the ellipsis character: album in plain dots' 'Still the Same... Great' $m.Album
+function Read-Host { '2' }
+
 $m = Get-DiscMetadata -DriveLetter 'D:' -Identity (New-Identity (New-Release 'a' '[unknown]' $one)) -DetailsRequest $withNames 6>$null
 Assert-Equal '[unknown] goes to Various' 'Various' $m.Artist
 $m = Get-DiscMetadata -DriveLetter 'D:' -Identity (New-Identity $twins -ByBarcode -Tracks 10) 6>$null
