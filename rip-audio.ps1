@@ -166,7 +166,8 @@ function New-RipProgress {
     $listIdx = [array]::IndexOf($CyanripArgs, '-l')
     $tracks = if ($listIdx -ge 0) { @($CyanripArgs[$listIdx + 1] -split ',' | ForEach-Object { [int]$_ }) } else { @() }
     return @{ Title = $Title; Tracks = $tracks; DiscTracks = 0; DiscSeconds = 0; Seconds = @{}; Finished = @(); Track = 0; TrackPercent = 0.0
-        Best = 0.0; Started = $null; LastLine = $null; LastDrawn = [datetime]::MinValue; Shown = $false }
+        Best = 0.0; Started = $null; LastLine = $null; LastDrawn = [datetime]::MinValue; Shown = $false; LastText = $null
+        Left = "calculating..."; LeftKey = $null }
 }
 
 # Takes what the bar needs from one line of cyanrip output.
@@ -220,19 +221,24 @@ function Get-RipProgressView {
     $fraction = $Progress.Best
 
     $elapsed = $Now - $Progress.Started
-    $left = "calculating..."
-    if ($fraction -ge 0.01 -and $elapsed.TotalSeconds -ge 20) {
+    # Time left and finish time are worked out once per finished track (and again when its
+    # length arrives), not every second: in between they stay as they are.
+    $key = "$($Progress.Finished.Count)/$($Progress.Seconds.Count)"
+    if ($Progress.Finished.Count -gt 0 -and $key -ne $Progress.LeftKey -and $fraction -ge 0.01 -and $elapsed.TotalSeconds -ge 20) {
         $remaining = [TimeSpan]::FromSeconds($elapsed.TotalSeconds * (1 - $fraction) / $fraction)
-        $left = "~$(Format-RipDuration $remaining) | will finish at about $(($Now + $remaining).ToString('HH:mm'))"
+        $Progress.Left = "~$(Format-RipDuration $remaining) | will finish at about $(($Now + $remaining).ToString('HH:mm'))"
+        $Progress.LeftKey = $key
     }
+    # Whole minutes, so the text does not change every second
+    $elapsedText = if ($elapsed.TotalHours -ge 1) { Format-RipDuration $elapsed } else { "$([int][math]::Floor($elapsed.TotalMinutes))m" }
     $percent = [int][math]::Floor($fraction * 100)
     $operation = "Track $($Progress.Track)$(if ($Progress.DiscTracks) { " of $($Progress.DiscTracks)" }) - $([int][math]::Floor($Progress.TrackPercent))%"
     $quiet = $Now - $Progress.LastLine
     if ($quiet.TotalSeconds -ge 30) { $operation += " - nothing from the drive for $(Format-RipDuration $quiet)" }
-    return @{ Percent = $percent; Status = "Disc $percent% | Elapsed $(Format-RipDuration $elapsed) | Left $left"; Operation = $operation }
+    return @{ Percent = $percent; Status = "Disc $percent% | Elapsed $elapsedText | Left $($Progress.Left)"; Operation = $operation }
 }
 
-# Draws the bar, at most once a second, or removes it (-Hide). Hide it before every
+# Draws the bar, at most once a second and only when its text changed, or removes it (-Hide). Hide it before every
 # Write-Host: in Windows PowerShell 5.1 under Windows Terminal a line written while the bar
 # is drawn leaves a dead copy of the bar in the scrollback. The next call draws it again.
 function Show-RipProgress {
@@ -245,8 +251,11 @@ function Show-RipProgress {
     if ($Progress.Shown -and ($now - $Progress.LastDrawn).TotalSeconds -lt 1) { return }
     $view = Get-RipProgressView -Progress $Progress -Now $now
     if (-not $view) { return }
+    $text = "$($view.Percent)|$($view.Status)|$($view.Operation)"
+    if ($Progress.Shown -and $text -ceq $Progress.LastText) { $Progress.LastDrawn = $now; return }
     Write-Progress -Id 1 -Activity "Ripping $($Progress.Title)" -Status $view.Status -PercentComplete $view.Percent -CurrentOperation $view.Operation
     $Progress.LastDrawn = $now
+    $Progress.LastText = $text
     $Progress.Shown = $true
 }
 

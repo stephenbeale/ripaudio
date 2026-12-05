@@ -10,7 +10,7 @@ All notable changes to this project are documented here.
 ## 2026-12-04 - Progress Bar While Ripping
 
 ### Added
-- **A bar stays at the top of the window while cyanrip runs**, like rip-disc.ps1's MakeMKV bar: whole-disc percentage, elapsed time, time left with the expected finish time, and the current track. cyanrip only reports the current track, so the disc figure is worked out from the disc's total time and the length of each finished track. It updates every second, and says so when the drive has sent nothing for 30 seconds. The 10% lines per track are still printed. Same in `continue-rip-audio.ps1`. The time covers the cyanrip run only, not cover art; after an automatic resume it starts again for the remaining tracks.
+- **A bar stays at the top of the window while cyanrip runs**, like rip-disc.ps1's MakeMKV bar: whole-disc percentage, elapsed time, time left and the finish time on a 24-hour clock ("will finish at about 18:31"), and the current track. Time left and finish time are worked out once per finished track, not every second, and elapsed shows whole minutes; the bar is only redrawn when its text changes. cyanrip only reports the current track, so the disc figure is worked out from the disc's total time and the length of each finished track. It updates every second, and says so when the drive has sent nothing for 30 seconds. The 10% lines per track are still printed. Same in `continue-rip-audio.ps1`. The time covers the cyanrip run only, not cover art; after an automatic resume it starts again for the remaining tracks.
 - tests/Test-RipProgress.ps1 (Windows PowerShell and pwsh).
 
 ## 2026-11-27 - A Drive Is Busy the Moment a Rip Picks It
