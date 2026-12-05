@@ -295,7 +295,7 @@ function Get-RipProgressView {
     $left = "calculating..."
     if ($fraction -ge 0.01 -and $elapsed.TotalSeconds -ge 20) {
         $remaining = [TimeSpan]::FromSeconds($elapsed.TotalSeconds * (1 - $fraction) / $fraction)
-        $left = "~$(Format-RipDuration $remaining) (about $(($Now + $remaining).ToString('HH:mm')))"
+        $left = "~$(Format-RipDuration $remaining) | will finish at about $(($Now + $remaining).ToString('HH:mm'))"
     }
     $percent = [int][math]::Floor($fraction * 100)
     $operation = "Track $($Progress.Track)$(if ($Progress.DiscTracks) { " of $($Progress.DiscTracks)" }) - $([int][math]::Floor($Progress.TrackPercent))%"

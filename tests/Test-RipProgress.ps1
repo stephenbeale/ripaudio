@@ -34,7 +34,7 @@ Update-RipProgress $p 'Track 1 ripped and encoded successfully!' $t0.AddSeconds(
 Update-RipProgress $p '    Duration:    00:05:00.500' $t0.AddSeconds(100)
 $v = Get-RipProgressView $p $t0.AddSeconds(100)
 Assert-Equal 'track 1 is 5 of the 10 minutes' 50 $v.Percent
-Assert-Equal 'status' 'Disc 50% | Elapsed 1m 40s | Left ~1m 40s (about 20:03)' $v.Status
+Assert-Equal 'status' 'Disc 50% | Elapsed 1m 40s | Left ~1m 40s | will finish at about 20:03' $v.Status
 Update-RipProgress $p 'Ripping and encoding track 2, progress - 0.00%' $t0.AddSeconds(101)
 Assert-Equal 'finished track not counted twice' 50 (Get-RipProgressView $p $t0.AddSeconds(101)).Percent
 Assert-Equal 'silent drive is mentioned' 'Track 2 of 3 - 0% - nothing from the drive for 45s' (Get-RipProgressView $p $t0.AddSeconds(146)).Operation
