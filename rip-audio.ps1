@@ -729,11 +729,14 @@ function Get-DiscMetadata {
             First   = if ($names.Count -gt 0) { "$($names[0].title)" } else { "" }
             Last    = if ($names.Count -gt 0) { "$($names[-1].title)" } else { "" }
             Notes   = "$($rel.disambiguation)"
+            TrackKey = (@($names | ForEach-Object { "$($_.title)" }) -join "`n")
         }
     })
+    # Look-alike releases (same tracks; only punctuation or country differ) are one row
+    $groups = @(Group-LookalikeReleases -Rows $pickRows)
     $consoleWidth = 120
     try { if ($Host.UI.RawUI.WindowSize.Width -gt 40) { $consoleWidth = $Host.UI.RawUI.WindowSize.Width - 1 } } catch { }
-    $releaseTable = @(Format-ReleaseTable -Rows $pickRows -MaxWidth $consoleWidth)
+    $releaseTable = @(Format-ReleaseTable -Rows $groups -MaxWidth $consoleWidth)
     $showReleaseTable = {
         foreach ($line in $releaseTable) {
             $colour = if ($line.Kind -eq 'border') { 'DarkGray' } elseif ($line.Kind -eq 'heading') { 'Cyan' } elseif ($line.Kind -eq 'common') { 'Gray' } else { 'White' }
@@ -742,28 +745,40 @@ function Get-DiscMetadata {
     }
 
     $selected = 0
-    if ($releases.Count -eq 1) {
-        Write-Host "Release found in MusicBrainz:" -ForegroundColor Cyan
+    $merged = $groups.Count -lt $releases.Count
+    $mergedNote = "Releases with the same tracks that differ only in punctuation or country are shown once."
+    if ($groups.Count -eq 1) {
+        if ($releases.Count -eq 1) {
+            Write-Host "Release found in MusicBrainz:" -ForegroundColor Cyan
+        } else {
+            Write-Host "Release found in MusicBrainz ($($releases.Count) look-alike releases with the same tracks - no need to choose):" -ForegroundColor Cyan
+        }
         & $showReleaseTable
+        $selected = $groups[0].Index
     }
-    if ($releases.Count -gt 1) {
+    if ($groups.Count -gt 1) {
         Show-QuestionHint
         Write-Host "Multiple releases found. Select one:" -ForegroundColor Cyan
+        if ($merged) { Write-Host "  $mergedNote" -ForegroundColor DarkGray }
         & $showReleaseTable
         Write-Host ""
         while ($true) {
-            $choice = Read-Host "Enter release number (1-$($releases.Count))"
-            if ($choice -match '^\d{1,4}$' -and [int]$choice -ge 1 -and [int]$choice -le $releases.Count) { break }
-            Write-Host "Invalid choice. Please enter a number between 1 and $($releases.Count)" -ForegroundColor Yellow
+            $choice = Read-Host "Enter release number (1-$($groups.Count))"
+            if ($choice -match '^\d{1,4}$' -and [int]$choice -ge 1 -and [int]$choice -le $groups.Count) { break }
+            Write-Host "Invalid choice. Please enter a number between 1 and $($groups.Count)" -ForegroundColor Yellow
         }
-        $selected = [int]$choice - 1
-        # cyanrip lists the releases in the same order, so this number is its -R argument
-        $result.ReleaseChoice = "$([int]$choice)"
+        $selected = $groups[[int]$choice - 1].Index
         Write-Host "Selected release $([int]$choice)" -ForegroundColor Green
+    }
+    if ($releases.Count -gt 1) {
+        # cyanrip lists the releases in MusicBrainz's order, so its -R argument is the
+        # release's own position there, not the row number shown
+        $result.ReleaseChoice = "$($selected + 1)"
+        if ($merged) { Write-Log "Release picker: look-alike releases merged; using cyanrip release $($selected + 1) of $($releases.Count)" }
     }
 
     $release = $releases[$selected]
-    $result.Album = "$($release.title)"
+    $result.Album = ConvertTo-PlainPunctuation "$($release.title)"
     $result.ReleaseId = $release.id
     $credit = Get-ReleaseArtistCredit -Release $release
     if (-not $credit) { $credit = Get-ReleaseArtistCredit -Release $details[$release.id] }
@@ -900,6 +915,62 @@ function Format-ReleaseTable {
     }
     & $add 'border' $border
     return @($lines)
+}
+
+# Typographic punctuation as plain ASCII: an ellipsis character as three full stops, curly
+# quotes as straight ones, en/em dashes as hyphens, non-breaking spaces as spaces. MusicBrainz
+# often has the same release twice, once with each (2026-12-05: Rod Stewart "Still the
+# Same... Great Rock Classics of Our Time", GB with "..." and XE with the ellipsis character).
+function ConvertTo-PlainPunctuation {
+    param([string]$Text)
+    if (-not $Text) { return $Text }
+    $t = $Text.Replace([string][char]0x2026, '...')
+    foreach ($c in 0x2018, 0x2019, 0x201A, 0x2032) { $t = $t.Replace([char]$c, [char]"'") }
+    foreach ($c in 0x201C, 0x201D, 0x201E, 0x2033) { $t = $t.Replace([char]$c, [char]'"') }
+    foreach ($c in 0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015, 0x2212) { $t = $t.Replace([char]$c, [char]'-') }
+    foreach ($c in 0x00A0, 0x2007, 0x202F) { $t = $t.Replace([char]$c, [char]' ') }
+    return $t
+}
+
+# Releases that are the same album for ripping purposes - same artist, same title once the
+# punctuation is plain, same tracks on this disc - become one row: countries joined
+# ("GB, XE"), earliest year, notes joined. Rows need Number (cyanrip's 1-based release
+# number), Artist, Album, Country, Year, Tracks, Notes and TrackKey (this disc's track
+# titles, one per line; empty = not known, never merged). Returns one row per group with
+# Album in plain punctuation, Number renumbered 1..n, Index = the 0-based release to use
+# (the one already written in plain punctuation if there is one, else the first) and
+# Members = the cyanrip numbers it stands for.
+function Group-LookalikeReleases {
+    param([object[]]$Rows = @())
+    $norm = { param($v) ((ConvertTo-PlainPunctuation "$v") -replace '\s+', ' ').Trim().ToLowerInvariant() }
+    $groups = [ordered]@{}
+    foreach ($r in @($Rows | Where-Object { $_ })) {
+        $key = if ("$($r.TrackKey)".Trim()) {
+            (& $norm $r.Artist) + '|' + (& $norm $r.Album) + '|' + "$($r.Tracks)" + '|' + (& $norm $r.TrackKey)
+        } else { "#$($r.Number)" }
+        if (-not $groups.Contains($key)) { $groups[$key] = [System.Collections.Generic.List[object]]::new() }
+        $groups[$key].Add($r)
+    }
+    $n = 0
+    return @(foreach ($members in $groups.Values) {
+        $n++
+        $plain = @($members | Where-Object { "$($_.Album)" -ceq (ConvertTo-PlainPunctuation "$($_.Album)") })
+        $rep = if ($plain.Count -gt 0) { $plain[0] } else { $members[0] }
+        $years = @($members | ForEach-Object { "$($_.Year)" } | Where-Object { $_ } | Sort-Object)
+        [pscustomobject]@{
+            Number  = $n
+            Artist  = ConvertTo-PlainPunctuation "$($rep.Artist)"
+            Album   = ConvertTo-PlainPunctuation "$($rep.Album)"
+            Country = (@($members | ForEach-Object { "$($_.Country)".Trim() } | Where-Object { $_ } | Select-Object -Unique) -join ', ')
+            Year    = if ($years.Count -gt 0) { $years[0] } else { '' }
+            Tracks  = "$($rep.Tracks)"
+            First   = ConvertTo-PlainPunctuation "$($rep.First)"
+            Last    = ConvertTo-PlainPunctuation "$($rep.Last)"
+            Notes   = (@($members | ForEach-Object { "$($_.Notes)".Trim() } | Where-Object { $_ } | Select-Object -Unique) -join '; ')
+            Index   = [int]$rep.Number - 1
+            Members = @($members | ForEach-Object { [int]$_.Number })
+        }
+    })
 }
 
 # Shown before any interactive prompt so the user knows input is still
