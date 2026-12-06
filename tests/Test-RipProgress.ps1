@@ -78,7 +78,7 @@ try {
         function Write-Progress { param($Id, $Activity, $Status, $PercentComplete, $CurrentOperation, [switch]$Completed)
             [void]$events.Add($(if ($Completed) { 'hide' } else { "draw $PercentComplete $Activity" })) }
         function Write-Host { param($Object, $ForegroundColor) [void]$events.Add('text') }
-        $album = 'Album'; $driveLetter = 'X:'; $cdioErrorThreshold = 30; $silenceTimeoutMinutes = 5; $DiscNum = 0; $script:RipStagingRoot = $null
+        $album = 'Album'; $driveLetter = 'X:'; $cdioErrorThreshold = 30; $silenceTimeoutMinutes = 5; $setupTimeoutMinutes = 20; $DiscNum = 0; $script:RipStagingRoot = $null
         $res = Start-CyanripWithErrorDetection -CyanripArgs @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $fake) -WorkDir $PSScriptRoot
         Remove-Item Function:\Get-Command, Function:\Write-Progress, Function:\Write-Host
         $draws = @($events | Where-Object { $_ -like 'draw*' })

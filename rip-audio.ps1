@@ -2874,7 +2874,43 @@ $cdioErrorThreshold = 30  # consecutive cdio error lines before killing
 # damaged/dirty sector. Confirmed live: the same disc twice produced a fully silent,
 # apparently-hung terminal with no error text at all to trigger the counter above.
 $silenceTimeoutMinutes = 5  # minutes with zero output before treating cyanrip as stuck
+# cyanrip prints nothing while it sets the disc up (TOC, MCN, gaps, AccurateRip) and
+# only then its header and the first track. On a slow drive that took 5m23s (2026-12-06,
+# Neil Young Greatest Hits in a GP75N), so the 5-minute limit above killed every run
+# before a track had started and skipped tracks 1-6 that were never read. Until the
+# header's "Tracks:" line or a track's progress appears, this longer limit applies, and
+# a kill or crash in that phase never skips a track (see Get-CyanripResumeDecision).
+$setupTimeoutMinutes = 20
 $script:SkippedTracks = @()
+
+# The first track this cyanrip run will rip after -LastCompleted: from its -l list
+# (resume runs) or, without one, the next track number.
+function Get-NextTrackToRip {
+    param([string[]]$CyanripArgs = @(), [int]$LastCompleted = 0)
+    $i = [array]::IndexOf($CyanripArgs, '-l')
+    if ($i -ge 0 -and $i + 1 -lt $CyanripArgs.Count) {
+        $next = @("$($CyanripArgs[$i + 1])" -split ',' | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ } | Where-Object { $_ -gt $LastCompleted } | Sort-Object)
+        if ($next.Count -gt 0) { return $next[0] }
+    }
+    return $LastCompleted + 1
+}
+
+# What to do after a cyanrip run was killed or crashed. -Requested: the tracks that run
+# was asked for. A run that never started ripping (still setting the disc up) is retried
+# with the same tracks while -SetupRetriesLeft lasts, then stopped - never a skip, as no
+# track was read. Otherwise the first unfinished track is skipped and the rest resumed.
+# Returns Action (retry / skip / stop / done), FailedTrack and Remaining.
+function Get-CyanripResumeDecision {
+    param([int[]]$Requested = @(), [int]$LastCompleted = 0, [bool]$RipStarted = $true, [int]$SetupRetriesLeft = 0)
+    $pending = @($Requested | Where-Object { $_ -gt $LastCompleted })
+    if ($pending.Count -eq 0) { return [pscustomobject]@{ Action = 'done'; FailedTrack = 0; Remaining = @() } }
+    if (-not $RipStarted) {
+        $action = if ($SetupRetriesLeft -gt 0) { 'retry' } else { 'stop' }
+        return [pscustomobject]@{ Action = $action; FailedTrack = 0; Remaining = $pending }
+    }
+    $rest = @($pending | Select-Object -Skip 1)
+    return [pscustomobject]@{ Action = 'skip'; FailedTrack = $pending[0]; Remaining = $rest }
+}
 
 # A native crash (Windows structured-exception exit codes, e.g. -1073741819 /
 # 0xC0000005 access violation) always shows up as a huge negative Int32 -- normal
@@ -2941,6 +2977,9 @@ function Start-CyanripWithErrorDetection {
     $lastCompletedTrack = 0
     $killedDueToErrors = $false
     $killedForSilence = $false
+    # False until cyanrip's header ("Tracks:") or a track's progress shows it has finished
+    # setting the disc up; until then $setupTimeoutMinutes applies instead.
+    $ripStarted = $false
     # Reset every time ANY output line is read (progress, error, anything) - tracks
     # wall-clock time since cyanrip last said something, independent of the cdio-error
     # counter above, which only advances on lines matching specific error text and
@@ -2959,6 +2998,9 @@ function Start-CyanripWithErrorDetection {
     $progressBucket = -1
     $ripProgress = New-RipProgress -Title "$album ($driveLetter)" -CyanripArgs $CyanripArgs
 
+    # Ctrl+C (or any error) ends this function through the finally below, which kills
+    # cyanrip: left running it kept the drive busy with nothing watching it (2026-12-06).
+    try {
     while (-not ($proc.HasExited -and $stdoutEof -and $stderrEof)) {
         $anyRead = $false
 
@@ -2983,6 +3025,7 @@ function Start-CyanripWithErrorDetection {
 
             $anyRead = $true
             $lastActivityTime = Get-Date
+            if (-not $ripStarted -and ($line -match '^\s*Tracks:\s*$' -or $line -match 'track\s+\d+.*progress' -or $line -match 'Track\s+\d+\s+ripped')) { $ripStarted = $true }
             [void]$outputLines.Add($line)
             Update-RipProgress -Progress $ripProgress -Line $line
 
@@ -3042,17 +3085,28 @@ function Start-CyanripWithErrorDetection {
         if (-not $anyRead -or ((Get-Date) - $ripProgress.LastDrawn).TotalSeconds -ge 1) { Show-RipProgress -Progress $ripProgress }
 
         if (-not $anyRead) {
-            if (-not $proc.HasExited -and ((Get-Date) - $lastActivityTime).TotalMinutes -ge $silenceTimeoutMinutes) {
-                $failedTrack = $lastCompletedTrack + 1
+            $limit = if ($ripStarted) { $silenceTimeoutMinutes } else { $setupTimeoutMinutes }
+            if (-not $proc.HasExited -and ((Get-Date) - $lastActivityTime).TotalMinutes -ge $limit) {
+                $failedTrack = Get-NextTrackToRip -CyanripArgs $CyanripArgs -LastCompleted $lastCompletedTrack
                 Show-RipProgress -Progress $ripProgress -Hide
-                Write-Host "`n*** SILENCE TIMEOUT: no cyanrip output for $silenceTimeoutMinutes minute(s) -- likely stuck on track $failedTrack -- killing ***" -ForegroundColor Red
-                Write-Log "Silence timeout: no cyanrip output for $silenceTimeoutMinutes minute(s) after track $lastCompletedTrack -- killing cyanrip (likely stuck on track $failedTrack)"
+                if ($ripStarted) {
+                    Write-Host "`n*** SILENCE TIMEOUT: no cyanrip output for $limit minute(s) -- likely stuck on track $failedTrack -- killing ***" -ForegroundColor Red
+                    Write-Log "Silence timeout: no cyanrip output for $limit minute(s) after track $lastCompletedTrack -- killing cyanrip (likely stuck on track $failedTrack)"
+                } else {
+                    Write-Host "`n*** cyanrip has been setting the disc up for $limit minute(s) without starting a track -- killing it (no track is skipped) ***" -ForegroundColor Red
+                    Write-Log "Setup timeout: cyanrip printed nothing for $limit minute(s) before track $failedTrack started -- killing cyanrip"
+                }
                 $killedDueToErrors = $true
                 $killedForSilence = $true
                 try { $proc.Kill() } catch {}
                 break
             }
             Start-Sleep -Milliseconds 50
+        }
+    }
+    } finally {
+        if (-not $proc.HasExited) {
+            try { $proc.Kill(); Write-Log "cyanrip stopped (script interrupted or failed)" } catch {}
         }
     }
 
@@ -3063,6 +3117,7 @@ function Start-CyanripWithErrorDetection {
         Killed = $killedDueToErrors
         KilledForSilence = $killedForSilence
         LastCompletedTrack = $lastCompletedTrack
+        RipStarted = $ripStarted
     }
 }
 
@@ -3081,6 +3136,7 @@ function Invoke-CyanripWithAutoResume {
     # Tracks this launch was asked for: its -l list (resume mode) or, if none, the whole disc.
     $listIdx = [array]::IndexOf($CyanripArgs, '-l')
     $requested = if ($listIdx -ge 0) { @($CyanripArgs[$listIdx + 1] -split ',' | ForEach-Object { [int]$_ }) } else { $null }
+    $setupRetriesLeft = 1
     $baseArgs = @()
     for ($i = 0; $i -lt $CyanripArgs.Count; $i++) {
         if ($listIdx -ge 0 -and ($i -eq $listIdx -or $i -eq $listIdx + 1)) { continue }
@@ -3110,11 +3166,26 @@ function Invoke-CyanripWithAutoResume {
             $requested = @(1..$total)
         }
 
-        $pending = @($requested | Where-Object { $_ -gt $result.LastCompletedTrack })
-        if ($pending.Count -eq 0) { break }
-        $failedTrack = $pending[0]
+        $decision = Get-CyanripResumeDecision -Requested $requested -LastCompleted $result.LastCompletedTrack `
+            -RipStarted ([bool]$result.RipStarted) -SetupRetriesLeft $setupRetriesLeft
+        if ($decision.Action -eq 'done') { break }
+        if ($decision.Action -eq 'stop') {
+            Write-Host "cyanrip could not get past setting the disc up (twice) - no track was read or skipped. Clean the disc or try another drive, then run again." -ForegroundColor Red
+            Write-Log "Auto-resume stopped: cyanrip never started a track (setup failed twice); tracks $($decision.Remaining -join ',') not ripped"
+            break
+        }
+        if ($decision.Action -eq 'retry') {
+            $setupRetriesLeft--
+            $requested = @($decision.Remaining)
+            $trackList = $requested -join ","
+            Write-Host "`nNo track had started yet - trying the same tracks again ($trackList)..." -ForegroundColor Cyan
+            Write-Log "Retrying without skipping (cyanrip never started a track): tracks $trackList"
+            $result = Start-CyanripWithErrorDetection -CyanripArgs ($baseArgs + @("-l", $trackList)) -WorkDir $WorkDir
+            continue
+        }
+        $failedTrack = $decision.FailedTrack
         $script:SkippedTracks += $failedTrack
-        $requested = @($pending | Select-Object -Skip 1)
+        $requested = @($decision.Remaining)
 
         if ($requested.Count -eq 0) {
             Write-Host "No more tracks to rip after skipping track $failedTrack" -ForegroundColor Yellow

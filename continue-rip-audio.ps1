@@ -981,6 +981,11 @@ if ($StartFromStepNumber -le 1) {
             # completely silent (no progress, no errors, nothing) - kept in sync with the
             # identical watchdog in rip-audio.ps1's own copy of this function.
             $silenceTimeoutMinutes = 5
+            # cyanrip prints nothing while it sets the disc up; that took 5m23s on a slow drive
+            # (2026-12-06), so until its header ("Tracks:") or a track's progress appears the
+            # longer limit applies - as in rip-audio.ps1.
+            $setupTimeoutMinutes = 20
+            $ripStarted = $false
             $lastActivityTime = Get-Date
 
             $stdoutTask = $proc.StandardOutput.ReadLineAsync()
@@ -991,6 +996,9 @@ if ($StartFromStepNumber -le 1) {
             $progressBucket = -1
             $ripProgress = New-RipProgress -Title "$album ($driveLetter)" -CyanripArgs $CyanripArgs
 
+            # Ctrl+C (or any error) ends this function through the finally below, which kills
+            # cyanrip so it is never left running with nothing watching it.
+            try {
             while (-not ($proc.HasExited -and $stdoutEof -and $stderrEof)) {
                 $anyRead = $false
                 foreach ($taskRef in @('stdout', 'stderr')) {
@@ -1009,6 +1017,7 @@ if ($StartFromStepNumber -le 1) {
                     }
                     $anyRead = $true
                     $lastActivityTime = Get-Date
+                    if (-not $ripStarted -and ($line -match '^\s*Tracks:\s*$' -or $line -match 'track\s+\d+.*progress' -or $line -match 'Track\s+\d+\s+ripped')) { $ripStarted = $true }
                     [void]$outputLines.Add($line)
                     Update-RipProgress -Progress $ripProgress -Line $line
 
@@ -1048,15 +1057,26 @@ if ($StartFromStepNumber -le 1) {
                 # Redrawn once a second even when cyanrip is silent, and as soon as a burst of lines ends
                 if (-not $anyRead -or ((Get-Date) - $ripProgress.LastDrawn).TotalSeconds -ge 1) { Show-RipProgress -Progress $ripProgress }
                 if (-not $anyRead) {
-                    if (-not $proc.HasExited -and ((Get-Date) - $lastActivityTime).TotalMinutes -ge $silenceTimeoutMinutes) {
+                    $limit = if ($ripStarted) { $silenceTimeoutMinutes } else { $setupTimeoutMinutes }
+                    if (-not $proc.HasExited -and ((Get-Date) - $lastActivityTime).TotalMinutes -ge $limit) {
                         Show-RipProgress -Progress $ripProgress -Hide
-                        Write-Host "`n*** SILENCE TIMEOUT: no cyanrip output for $silenceTimeoutMinutes minute(s) -- likely stuck on track $($lastCompletedTrack + 1) -- killing ***" -ForegroundColor Red
-                        Write-Log "Silence timeout: no cyanrip output for $silenceTimeoutMinutes minute(s) after track $lastCompletedTrack -- killing cyanrip"
+                        if ($ripStarted) {
+                            Write-Host "`n*** SILENCE TIMEOUT: no cyanrip output for $limit minute(s) after track $lastCompletedTrack -- killing ***" -ForegroundColor Red
+                            Write-Log "Silence timeout: no cyanrip output for $limit minute(s) after track $lastCompletedTrack -- killing cyanrip"
+                        } else {
+                            Write-Host "`n*** cyanrip has been setting the disc up for $limit minute(s) without starting a track -- killing it ***" -ForegroundColor Red
+                            Write-Log "Setup timeout: cyanrip printed nothing for $limit minute(s) before a track started -- killing cyanrip"
+                        }
                         $killedDueToErrors = $true
                         try { $proc.Kill() } catch {}
                         break
                     }
                     Start-Sleep -Milliseconds 50
+                }
+            }
+            } finally {
+                if (-not $proc.HasExited) {
+                    try { $proc.Kill(); Write-Log "cyanrip stopped (script interrupted or failed)" } catch {}
                 }
             }
 
