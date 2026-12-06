@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here.
 
+## 2026-12-06 - Skipped Tracks Get a Second Try at the End
+
+### Changed
+- A track skipped after a crash, a stuck sector or a watchdog kill is no longer given up straight away. Once the rest of the disc is done, every skipped track is ripped once more; those that work are no longer reported as skipped, and the log says "Recovered on the retry". A track that fails again stays skipped (one retry pass only, never a loop). Not after a setup failure, where the disc could not be read at all. Trigger: the disc was ejected by mistake during track 6 of The Finest; cyanrip crashed and track 6 was skipped. New `Get-RippedTrackNumbers`; Test-SilenceWatchdog 32/32.
+
 ## 2026-12-05 - End Screen: Waffley Removed From the Other-Tools List
 
 ### Changed

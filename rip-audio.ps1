@@ -3137,6 +3137,7 @@ function Invoke-CyanripWithAutoResume {
     $listIdx = [array]::IndexOf($CyanripArgs, '-l')
     $requested = if ($listIdx -ge 0) { @($CyanripArgs[$listIdx + 1] -split ',' | ForEach-Object { [int]$_ }) } else { $null }
     $setupRetriesLeft = 1
+    $setupStopped = $false
     $baseArgs = @()
     for ($i = 0; $i -lt $CyanripArgs.Count; $i++) {
         if ($listIdx -ge 0 -and ($i -eq $listIdx -or $i -eq $listIdx + 1)) { continue }
@@ -3172,6 +3173,7 @@ function Invoke-CyanripWithAutoResume {
         if ($decision.Action -eq 'stop') {
             Write-Host "cyanrip could not get past setting the disc up (twice) - no track was read or skipped. Clean the disc or try another drive, then run again." -ForegroundColor Red
             Write-Log "Auto-resume stopped: cyanrip never started a track (setup failed twice); tracks $($decision.Remaining -join ',') not ripped"
+            $setupStopped = $true
             break
         }
         if ($decision.Action -eq 'retry') {
@@ -3198,7 +3200,35 @@ function Invoke-CyanripWithAutoResume {
         $result = Start-CyanripWithErrorDetection -CyanripArgs ($baseArgs + @("-l", $trackList)) -WorkDir $WorkDir
     }
 
+    # Go back over every skipped track once, after the rest (2026-12-06: the disc was ejected
+    # by mistake during track 6, cyanrip crashed and track 6 was simply skipped). A crash, an
+    # eject or a stuck sector is often a one-off; a track that fails again stays skipped. Not
+    # after a setup failure (the disc could not be read at all).
+    $retryTracks = @($script:SkippedTracks | Sort-Object -Unique)
+    if ($retryTracks.Count -gt 0 -and -not $setupStopped) {
+        $retryList = $retryTracks -join ","
+        Write-Host "`nGoing back over skipped track(s) $($retryTracks -join ', ') once more..." -ForegroundColor Cyan
+        Write-Log "Retrying skipped track(s) at the end: $retryList"
+        $retryResult = Start-CyanripWithErrorDetection -CyanripArgs ($baseArgs + @("-l", $retryList)) -WorkDir $WorkDir
+        $recovered = @(Get-RippedTrackNumbers -Lines $retryResult.Output | Where-Object { $retryTracks -contains $_ })
+        $script:SkippedTracks = @($retryTracks | Where-Object { $recovered -notcontains $_ })
+        if ($recovered.Count -gt 0) {
+            Write-Host "Recovered on the second try: track(s) $($recovered -join ', ')" -ForegroundColor Green
+            Write-Log "Recovered on the retry: $($recovered -join ', ')"
+        }
+        if ($script:SkippedTracks.Count -gt 0) {
+            Write-Host "Still unreadable: track(s) $($script:SkippedTracks -join ', ')" -ForegroundColor Yellow
+            Write-Log "Still skipped after the retry: $($script:SkippedTracks -join ', ')"
+        }
+    }
+
     return $result
+}
+
+# Track numbers cyanrip reports as finished ("Track N ripped and encoded successfully").
+function Get-RippedTrackNumbers {
+    param([string[]]$Lines = @())
+    return @(foreach ($l in $Lines) { if ("$l" -match 'Track\s+(\d+)\s+ripped and encoded successfully') { [int]$Matches[1] } }) | Sort-Object -Unique
 }
 
 # Back up any non-empty audio files already in the output directory. If

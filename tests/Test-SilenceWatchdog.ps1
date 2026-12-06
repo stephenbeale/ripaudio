@@ -95,5 +95,45 @@ try {
     Remove-Item -LiteralPath $fakeDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+Write-Host "`nSkipped tracks are retried once at the end" -ForegroundColor Cyan
+Import-Functions $rip @('Invoke-CyanripWithAutoResume', 'Test-CyanripCrashExit', 'Get-RippedTrackNumbers')
+Assert-Equal 'finished tracks read from cyanrip output' '3,6' ((Get-RippedTrackNumbers -Lines @('Track 6 ripped and encoded successfully!', 'x', 'Track 3 ripped and encoded successfully!')) -join ',')
+$fakeDir2 = Join-Path ([IO.Path]::GetTempPath()) "fake-cyanrip2-$PID"
+New-Item -ItemType Directory -Path $fakeDir2 -Force | Out-Null
+$state = Join-Path $fakeDir2 'crashed-once'
+# Rips the -l tracks in order; crashes on track 6 the first time only (an eject, a flaky read)
+$crashOnce = Join-Path $fakeDir2 'crash.ps1'
+Set-Content -LiteralPath $crashOnce -Encoding ASCII -Value @"
+`$list = `$args[[array]::IndexOf(`$args, '-l') + 1] -split ','
+'Tracks:'
+foreach (`$t in `$list) {
+    if (`$t -eq '6' -and -not (Test-Path '$state')) { Set-Content '$state' 'x'; "Ripping and encoding track 6, progress - 30.00%"; exit -1073741819 }
+    "Track `$t ripped and encoded successfully!"
+}
+"@
+# Track 6 always crashes (a really bad track)
+$crashAlways = Join-Path $fakeDir2 'always.ps1'
+Set-Content -LiteralPath $crashAlways -Encoding ASCII -Value @"
+`$list = `$args[[array]::IndexOf(`$args, '-l') + 1] -split ','
+'Tracks:'
+foreach (`$t in `$list) { if (`$t -eq '6') { exit -1073741819 }; "Track `$t ripped and encoded successfully!" }
+"@
+$silenceTimeoutMinutes = 5; $setupTimeoutMinutes = 20
+function Write-Host { param($Object, $ForegroundColor) }
+try {
+    $script:SkippedTracks = @(); $script:Logged = @()
+    [void](Invoke-CyanripWithAutoResume -CyanripArgs ((& $psArgs $crashOnce) + @('-l', '5,6,7,8')) -WorkDir $PSScriptRoot)
+    Assert-Equal 'crash on track 6 once: 7 and 8 ripped first, then 6 again - nothing left skipped' '' ($script:SkippedTracks -join ',')
+    Assert-Equal 'crash on track 6 once: logged as recovered' $true (@($script:Logged | Where-Object { $_ -eq 'Recovered on the retry: 6' }).Count -eq 1)
+
+    $script:SkippedTracks = @(); $script:Logged = @()
+    [void](Invoke-CyanripWithAutoResume -CyanripArgs ((& $psArgs $crashAlways) + @('-l', '5,6,7,8')) -WorkDir $PSScriptRoot)
+    Assert-Equal 'track 6 fails again on the retry: it stays skipped' '6' ($script:SkippedTracks -join ',')
+    Assert-Equal 'only one retry pass (no endless loop)' 1 @($script:Logged | Where-Object { $_ -like 'Retrying skipped*' }).Count
+} finally {
+    Remove-Item Function:\Write-Host -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $fakeDir2 -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 Write-Host "`n$script:Pass passed, $script:Fail failed" -ForegroundColor $(if ($script:Fail) { 'Red' } else { 'Green' })
 if ($script:Fail) { exit 1 }
