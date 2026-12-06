@@ -363,7 +363,20 @@ function Read-ChoiceWithTimeout {
             $key = [Console]::ReadKey($true)
             if ($key.Key -eq [ConsoleKey]::Enter) { Write-Host ""; return $Default }
             $ch = "$($key.KeyChar)".ToUpper()
-            if ($Keys -contains $ch) { Write-Host $ch; return $ch }
+            if ($Keys -contains $ch) {
+                Write-Host $ch
+                # A letter answers at once, but people often type "R" then Enter (as at a
+                # Read-Host prompt). Swallow an Enter that follows within 1.5 s, or it is
+                # left in the buffer and answers the NEXT question: ripaudio's "Album name
+                # (required)" got an empty answer and stopped (2026-12-06).
+                $after = [System.Diagnostics.Stopwatch]::StartNew()
+                while ($after.Elapsed.TotalMilliseconds -lt 1500) {
+                    if ([Console]::KeyAvailable) {
+                        if ([Console]::ReadKey($true).Key -eq [ConsoleKey]::Enter) { break }
+                    } else { Start-Sleep -Milliseconds 50 }
+                }
+                return $ch
+            }
         }
         Start-Sleep -Milliseconds 200
     }
@@ -3137,6 +3150,7 @@ function Invoke-CyanripWithAutoResume {
     $listIdx = [array]::IndexOf($CyanripArgs, '-l')
     $requested = if ($listIdx -ge 0) { @($CyanripArgs[$listIdx + 1] -split ',' | ForEach-Object { [int]$_ }) } else { $null }
     $setupRetriesLeft = 1
+    $setupStopped = $false
     $baseArgs = @()
     for ($i = 0; $i -lt $CyanripArgs.Count; $i++) {
         if ($listIdx -ge 0 -and ($i -eq $listIdx -or $i -eq $listIdx + 1)) { continue }
@@ -3144,6 +3158,9 @@ function Invoke-CyanripWithAutoResume {
     }
 
     while ($result.Killed -or (Test-CyanripCrashExit $result.ExitCode)) {
+        # Shown once, as soon as trouble starts, so a dirty disc can be stopped and cleaned
+        # rather than left to skip track after track.
+        Write-DiscCareHint -Once
         if (-not $result.Killed) {
             Write-Host "`ncyanrip crashed (exit $($result.ExitCode)) after track $($result.LastCompletedTrack) -- re-querying the disc for an accurate track count before deciding what's left..." -ForegroundColor Yellow
             Write-Log "cyanrip crashed with exit $($result.ExitCode) after track $($result.LastCompletedTrack) -- re-querying disc fresh"
@@ -3170,8 +3187,11 @@ function Invoke-CyanripWithAutoResume {
             -RipStarted ([bool]$result.RipStarted) -SetupRetriesLeft $setupRetriesLeft
         if ($decision.Action -eq 'done') { break }
         if ($decision.Action -eq 'stop') {
-            Write-Host "cyanrip could not get past setting the disc up (twice) - no track was read or skipped. Clean the disc or try another drive, then run again." -ForegroundColor Red
+            Write-Host "cyanrip could not get past setting the disc up (twice) - no track was read or skipped." -ForegroundColor Red
+            Write-DiscCareHint
+            Write-Host "  If it is clean, try another drive." -ForegroundColor Yellow
             Write-Log "Auto-resume stopped: cyanrip never started a track (setup failed twice); tracks $($decision.Remaining -join ',') not ripped"
+            $setupStopped = $true
             break
         }
         if ($decision.Action -eq 'retry') {
@@ -3198,7 +3218,52 @@ function Invoke-CyanripWithAutoResume {
         $result = Start-CyanripWithErrorDetection -CyanripArgs ($baseArgs + @("-l", $trackList)) -WorkDir $WorkDir
     }
 
+    # Go back over every skipped track once, after the rest (2026-12-06: the disc was ejected
+    # by mistake during track 6, cyanrip crashed and track 6 was simply skipped). A crash, an
+    # eject or a stuck sector is often a one-off; a track that fails again stays skipped. Not
+    # after a setup failure (the disc could not be read at all).
+    $retryTracks = @($script:SkippedTracks | Sort-Object -Unique)
+    if ($retryTracks.Count -gt 0 -and -not $setupStopped) {
+        $retryList = $retryTracks -join ","
+        Write-Host "`nGoing back over skipped track(s) $($retryTracks -join ', ') once more..." -ForegroundColor Cyan
+        Write-Log "Retrying skipped track(s) at the end: $retryList"
+        $retryResult = Start-CyanripWithErrorDetection -CyanripArgs ($baseArgs + @("-l", $retryList)) -WorkDir $WorkDir
+        $recovered = @(Get-RippedTrackNumbers -Lines $retryResult.Output | Where-Object { $retryTracks -contains $_ })
+        $script:SkippedTracks = @($retryTracks | Where-Object { $recovered -notcontains $_ })
+        if ($recovered.Count -gt 0) {
+            Write-Host "Recovered on the second try: track(s) $($recovered -join ', ')" -ForegroundColor Green
+            Write-Log "Recovered on the retry: $($recovered -join ', ')"
+        }
+        if ($script:SkippedTracks.Count -gt 0) {
+            Write-Host "Still unreadable: track(s) $($script:SkippedTracks -join ', ')" -ForegroundColor Yellow
+            Write-Log "Still skipped after the retry: $($script:SkippedTracks -join ', ')"
+        }
+    }
+
     return $result
+}
+
+# Read trouble (a crash, a stuck sector, a watchdog kill, an unreadable TOC) is most often
+# a dirty disc (2026-12-06: the Neil Young disc that crashed cyanrip twice and could not be
+# read in D: was visibly dirty). Says so, with how to clean it. -Once: only the first time
+# in this run (the live warning); without it every time (the final summary).
+function Get-DiscCareHint {
+    return @(
+        "  Check the disc: dirt, smudges, fingerprints or scratches are the usual cause of read trouble.",
+        "  Wipe it with a soft, lint-free cloth in straight lines from the centre out (not round in circles), then rip again."
+    )
+}
+function Write-DiscCareHint {
+    param([switch]$Once)
+    if ($Once -and $script:DiscCareHintShown) { return }
+    $script:DiscCareHintShown = $true
+    foreach ($l in (Get-DiscCareHint)) { Write-Host $l -ForegroundColor Yellow }
+}
+
+# Track numbers cyanrip reports as finished ("Track N ripped and encoded successfully").
+function Get-RippedTrackNumbers {
+    param([string[]]$Lines = @())
+    return @(foreach ($l in $Lines) { if ("$l" -match 'Track\s+(\d+)\s+ripped and encoded successfully') { [int]$Matches[1] } }) | Sort-Object -Unique
 }
 
 # Back up any non-empty audio files already in the output directory. If
@@ -3234,6 +3299,7 @@ try {
     if ($script:SkippedTracks.Count -gt 0) {
         Write-Host "`nWARNING: $($script:SkippedTracks.Count) track(s) skipped due to disc damage: $($script:SkippedTracks -join ', ')" -ForegroundColor Yellow
         Write-Log "Tracks skipped due to cdio errors: $($script:SkippedTracks -join ', ')"
+        Write-DiscCareHint
     }
 } catch {
     Pop-Location
@@ -3551,7 +3617,7 @@ if ($postRipValid.Count -eq 0) {
     } elseif ($cyanripOutputText -match "drive not found" -or $cyanripOutputText -match "cannot open") {
         "Could not access drive $driveLetter - verify drive letter is correct"
     } elseif ($cyanripOutputText -match 'could not read TOC|Invalid number of tracks|Could not determine disc ID') {
-        "cyanrip could not read the disc TOC -- disc may be dirty, damaged, or the wrong type. Try cleaning the disc, trying another drive, or checking the USB connection."
+        "cyanrip could not read the disc TOC -- the disc is probably dirty or scratched (or not an audio CD). Check it for dirt, smudges and scratches, wipe it with a soft lint-free cloth from the centre out, then try again; if it is clean, try another drive or check the USB connection."
     } elseif ($postRipAudio.Count -gt 0) {
         # No manual deletion needed - re-running this same command with the disc back
         # in the drive hits the existing-directory resume path (see README "Resuming
@@ -4436,6 +4502,7 @@ if ($arResults.DbStatus -eq "found" -and $arResults.TracksVerified -ge 0) {
 }
 if ($script:SkippedTracks.Count -gt 0) {
     Write-Host "  Skipped (unreadable): $($script:SkippedTracks.Count) track(s) (tracks $($script:SkippedTracks -join ', '))" -ForegroundColor Red
+    Write-DiscCareHint
 }
 if ($script:DataErrorTracks.Count -gt 0) {
     Write-Host "  Data errors: $($script:DataErrorTracks.Count) track(s) marked _DATA_ERROR (tracks $($script:DataErrorTracks -join ', '))" -ForegroundColor Red
