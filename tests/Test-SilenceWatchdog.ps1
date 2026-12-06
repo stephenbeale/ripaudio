@@ -96,7 +96,7 @@ try {
 }
 
 Write-Host "`nSkipped tracks are retried once at the end" -ForegroundColor Cyan
-Import-Functions $rip @('Invoke-CyanripWithAutoResume', 'Test-CyanripCrashExit', 'Get-RippedTrackNumbers')
+Import-Functions $rip @('Invoke-CyanripWithAutoResume', 'Test-CyanripCrashExit', 'Get-RippedTrackNumbers', 'Get-DiscCareHint', 'Write-DiscCareHint')
 Assert-Equal 'finished tracks read from cyanrip output' '3,6' ((Get-RippedTrackNumbers -Lines @('Track 6 ripped and encoded successfully!', 'x', 'Track 3 ripped and encoded successfully!')) -join ',')
 $fakeDir2 = Join-Path ([IO.Path]::GetTempPath()) "fake-cyanrip2-$PID"
 New-Item -ItemType Directory -Path $fakeDir2 -Force | Out-Null
@@ -134,6 +134,23 @@ try {
     Remove-Item Function:\Write-Host -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $fakeDir2 -Recurse -Force -ErrorAction SilentlyContinue
 }
+
+Write-Host "`nDisc-care hint (dirt / scratches)" -ForegroundColor Cyan
+Import-Functions $rip @('Get-DiscCareHint', 'Write-DiscCareHint')
+$hint = (Get-DiscCareHint) -join ' '
+Assert-Equal 'hint names dirt, smudges and scratches' $true ($hint -match 'dirt' -and $hint -match 'smudges' -and $hint -match 'scratches')
+Assert-Equal 'hint says how to clean it' $true ($hint -match 'lint-free cloth' -and $hint -match 'centre out')
+$script:Shown = 0
+function Write-Host { param($Object, $ForegroundColor) if ("$Object" -like "  Check the disc*" -or "$Object" -like "  Wipe it*") { $script:Shown++ } }
+$script:DiscCareHintShown = $false
+Write-DiscCareHint -Once; Write-DiscCareHint -Once
+Assert-Equal '-Once: shown only the first time in a run' 2 $script:Shown
+Write-DiscCareHint
+Assert-Equal 'without -Once (final summary): shown again' 4 $script:Shown
+Remove-Item Function:\Write-Host
+$text2 = [IO.File]::ReadAllText((Resolve-Path $rip))
+Assert-Equal 'hint shown live at the first crash / kill' $true ($text2 -match 'while \(\$result\.Killed -or \(Test-CyanripCrashExit \$result\.ExitCode\)\) \{[\s\S]{0,300}Write-DiscCareHint -Once')
+Assert-Equal 'unreadable TOC message says dirty or scratched' $true ($text2.Contains('the disc is probably dirty or scratched'))
 
 Write-Host "`n$script:Pass passed, $script:Fail failed" -ForegroundColor $(if ($script:Fail) { 'Red' } else { 'Green' })
 if ($script:Fail) { exit 1 }
