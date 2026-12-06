@@ -363,7 +363,20 @@ function Read-ChoiceWithTimeout {
             $key = [Console]::ReadKey($true)
             if ($key.Key -eq [ConsoleKey]::Enter) { Write-Host ""; return $Default }
             $ch = "$($key.KeyChar)".ToUpper()
-            if ($Keys -contains $ch) { Write-Host $ch; return $ch }
+            if ($Keys -contains $ch) {
+                Write-Host $ch
+                # A letter answers at once, but people often type "R" then Enter (as at a
+                # Read-Host prompt). Swallow an Enter that follows within 1.5 s, or it is
+                # left in the buffer and answers the NEXT question: ripaudio's "Album name
+                # (required)" got an empty answer and stopped (2026-12-06).
+                $after = [System.Diagnostics.Stopwatch]::StartNew()
+                while ($after.Elapsed.TotalMilliseconds -lt 1500) {
+                    if ([Console]::KeyAvailable) {
+                        if ([Console]::ReadKey($true).Key -eq [ConsoleKey]::Enter) { break }
+                    } else { Start-Sleep -Milliseconds 50 }
+                }
+                return $ch
+            }
         }
         Start-Sleep -Milliseconds 200
     }

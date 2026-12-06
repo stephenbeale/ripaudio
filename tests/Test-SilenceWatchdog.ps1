@@ -151,6 +151,7 @@ Remove-Item Function:\Write-Host
 $text2 = [IO.File]::ReadAllText((Resolve-Path $rip))
 Assert-Equal 'hint shown live at the first crash / kill' $true ($text2 -match 'while \(\$result\.Killed -or \(Test-CyanripCrashExit \$result\.ExitCode\)\) \{[\s\S]{0,300}Write-DiscCareHint -Once')
 Assert-Equal 'unreadable TOC message says dirty or scratched' $true ($text2.Contains('the disc is probably dirty or scratched'))
+Assert-Equal 'timed choice: a letter answer swallows the Enter typed after it' $true ($text2 -match 'ReadKey\(\$true\)\.Key -eq \[ConsoleKey\]::Enter\) \{ break \}')
 
 Write-Host "`n$script:Pass passed, $script:Fail failed" -ForegroundColor $(if ($script:Fail) { 'Red' } else { 'Green' })
 if ($script:Fail) { exit 1 }
