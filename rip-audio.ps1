@@ -858,8 +858,10 @@ function Get-DiscMetadata {
 
     # cyanrip's own MusicBrainz lookup has no retry: a single 503 makes it stop before it
     # even prints the disc ID, which throws away everything and drops to manual entry.
-    # MusicBrainz 503s are often momentary, so back off and try again a few times.
-    $mbRetryDelays = @(5, 10, 15)
+    # MusicBrainz 503s are sometimes momentary, so try 3 times in all (user, 2026-12-07:
+    # a 4th try after 15 s more never seemed to help; the smaller lookups and the
+    # track-length search still follow).
+    $mbRetryDelays = @(5, 10)
     for ($attempt = 0; $attempt -le $mbRetryDelays.Count; $attempt++) {
         $outputLines = [System.Collections.ArrayList]::new()
         & cyanrip -I -d $DriveLetter -s 0 2>&1 | ForEach-Object {
