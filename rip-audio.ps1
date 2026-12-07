@@ -558,6 +558,142 @@ function Get-ReleaseDiscTitles {
     }
 }
 
+# ---------- Track-length search (disc ID not in MusicBrainz) ----------
+# A disc whose exact ID MusicBrainz does not know is usually another pressing of an album
+# it does know: same number of tracks, nearly the same lengths. MusicBrainz searches by the
+# disc's TOC (discid/-?toc=...), one request, no key, and inc=recordings brings the names.
+# Checked live 2026-12-07: a disc ID that got 404 and a barcode with 0 hits; the TOC search
+# offered 6 releases, The Drifters - Saturday Night At The Movies had all 10 tracks within
+# 1 s and every other one was 20-28 s off on some track.
+
+# Every track within this many seconds: treat it as the same recording (Enter picks it)
+$script:TrackLengthCloseSeconds = 3
+
+# MusicBrainz "toc" value for the disc (first track, last track, lead-out, track offsets)
+# from cyanrip -I output: its "MusicBrainz URL" line, else rebuilt from the Start/End LSN
+# lines. $null when neither is there (e.g. cyanrip stopped on a MusicBrainz 503).
+function Get-DiscTocQuery {
+    param([string[]]$CyanripOutput)
+    $lines = @($CyanripOutput | ForEach-Object { "$_" -split "`r?`n" })
+    $tocPattern = '[?&]toc=(\d+(?:\+\d+){3,})'
+    if (($lines -join "`n") -match $tocPattern) { return $Matches[1] }
+    $url = Get-MusicBrainzAttachUrl -LogLines $lines
+    if ($url -and $url -match $tocPattern) { return $Matches[1] }
+    return $null
+}
+
+# Releases whose track lengths fit the disc, best fit first. Each row:
+# @{ Artist; Album; Year; Country; Tracks; MaxOff; ReleaseId; DiscNum; TotalDiscs }
+# (MaxOff = the worst track's difference in whole seconds). Rows with the same artist,
+# album and track names are shown once. @() when nothing fits or MusicBrainz did not answer.
+# -Request is a seam for tests: param($uri, $retryDelays).
+function Find-ReleasesByTrackLengths {
+    param(
+        [string]$Toc,
+        [scriptblock]$Request = { param($u, $d) Invoke-MusicBrainzRequest -Uri $u -RetryDelays $d }
+    )
+    $parts = @("$Toc" -split '\+' | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ })
+    if ($parts.Count -lt 4) { return @() }
+    $n = $parts[1]
+    $offsets = @($parts[3..($parts.Count - 1)])
+    if ($offsets.Count -ne $n) { return @() }
+    $discSeconds = @(for ($i = 0; $i -lt $n; $i++) {
+        $next = if ($i -lt $n - 1) { $offsets[$i + 1] } else { $parts[2] }
+        ($next - $offsets[$i]) / 75.0
+    })
+    try {
+        $resp = & $Request "https://musicbrainz.org/ws/2/discid/-?toc=$Toc&inc=artist-credits+recordings&fmt=json" @(2, 4, 8)
+    } catch {
+        Write-Log "Track-length search failed: $($_.Exception.Message)"
+        return @()
+    }
+    $rows = foreach ($rel in @($resp.releases | Where-Object { $_ })) {
+        $media = @($rel.media | Where-Object { $_ })
+        foreach ($m in $media) {
+            $tracks = @($m.tracks | Where-Object { $_ })
+            if ($tracks.Count -ne $n) { continue }
+            # A track with no length on MusicBrainz counts as far off
+            $diffs = @(for ($i = 0; $i -lt $n; $i++) {
+                if ($tracks[$i].length) { [math]::Abs($discSeconds[$i] - $tracks[$i].length / 1000.0) } else { 999 }
+            })
+            [pscustomobject]@{
+                Artist     = Get-ReleaseArtistCredit -Release $rel
+                Album      = "$($rel.title)"
+                Year       = if ("$($rel.date)" -match '^(\d{4})') { $Matches[1] } else { '' }
+                Country    = "$($rel.country)"
+                Tracks     = @($tracks | ForEach-Object { "$($_.title)" })
+                MaxOff     = [int][math]::Round(($diffs | Measure-Object -Maximum).Maximum)
+                SumOff     = ($diffs | Measure-Object -Sum).Sum
+                ReleaseId  = "$($rel.id)"
+                DiscNum    = if ($m.position) { [int]$m.position } else { 1 }
+                TotalDiscs = $media.Count
+            }
+        }
+    }
+    $seen = @{}
+    $unique = foreach ($row in @($rows | Sort-Object SumOff)) {
+        $key = ("$($row.Artist)|$($row.Album)|" + ($row.Tracks -join '|')).ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        $row
+    }
+    return @($unique)
+}
+
+# Table lines for the track-length picker (no colours; testable).
+function Format-TrackLengthTable {
+    param([object[]]$Rows, [int]$Width = 100)
+    $Width = [math]::Max(60, $Width)
+    # Album gets the room (up to 50); the first-track names keep at least 20
+    $albumWidth = [math]::Min(50, $Width - 28 - 20)
+    $tracksWidth = $Width - $albumWidth - 28
+    $cut = { param($s, $w) $s = "$s"; if ($s.Length -le $w) { $s } else { $s.Substring(0, $w - 3) + '...' } }
+    $lines = @(("{0,3}  {1,-$albumWidth}  {2,-4}  {3,-9}  {4}" -f '#', 'Album', 'Year', 'Lengths', 'First tracks'))
+    $i = 0
+    foreach ($r in $Rows) {
+        $i++
+        $name = if ($r.Artist) { "$($r.Artist) - $($r.Album)" } else { $r.Album }
+        $off = if ($r.MaxOff -le 1) { 'match' } elseif ($r.MaxOff -ge 999) { 'unknown' } else { "$($r.MaxOff)s off" }
+        $first = (@($r.Tracks | Select-Object -First 3) -join ' / ')
+        $lines += ("{0,3}  {1,-$albumWidth}  {2,-4}  {3,-9}  {4}" -f $i, (& $cut $name $albumWidth), $r.Year, $off, (& $cut $first $tracksWidth))
+    }
+    return $lines
+}
+
+# Shows the best matches and asks which one this disc is. Enter takes row 1 only when its
+# track lengths match (every track within $script:TrackLengthCloseSeconds); otherwise Enter
+# means none of these. Returns the picked row or $null. -ReadAnswer is a seam for tests.
+function Select-TrackLengthMatch {
+    param(
+        [object[]]$Candidates,
+        [int]$Max = 6,
+        [scriptblock]$ReadAnswer = { param($p) Read-Host $p }
+    )
+    $rows = @($Candidates | Select-Object -First $Max)
+    if ($rows.Count -eq 0) { return $null }
+    $close = $rows[0].MaxOff -le $script:TrackLengthCloseSeconds
+    $width = 100
+    try { $width = [Console]::WindowWidth - 1 } catch { }
+    Show-QuestionHint
+    Write-Host "This exact disc is not in MusicBrainz. Albums with the same $(@($rows[0].Tracks).Count) tracks and similar lengths:" -ForegroundColor Cyan
+    $lines = Format-TrackLengthTable -Rows $rows -Width $width
+    Write-Host $lines[0] -ForegroundColor DarkGray
+    for ($i = 1; $i -lt $lines.Count; $i++) {
+        $color = if ($rows[$i - 1].MaxOff -le $script:TrackLengthCloseSeconds) { 'Green' } else { 'White' }
+        Write-Host $lines[$i] -ForegroundColor $color
+    }
+    if (-not $close) { Write-Host "  None of them matches every track length - most likely a different album." -ForegroundColor Yellow }
+    $range = if ($rows.Count -eq 1) { '1' } else { "1-$($rows.Count)" }
+    $prompt = if ($close) { "Pick $range (Enter = 1), or [N] None of these" } else { "Pick $range, or [N] None of these (Enter)" }
+    while ($true) {
+        $answer = "$(& $ReadAnswer $prompt)".Trim()
+        if ($answer -eq '') { if ($close) { return $rows[0] } else { return $null } }
+        if ($answer -match '^[Nn]') { return $null }
+        if ($answer -match '^\d+$' -and [int]$answer -ge 1 -and [int]$answer -le $rows.Count) { return $rows[[int]$answer - 1] }
+        Write-Host "Type a number from $range, N, or press Enter." -ForegroundColor Yellow
+    }
+}
+
 # Length of an audio file in whole seconds (metaflac for FLAC, else ffprobe), or $null.
 function Get-AudioFileSeconds {
     param([string]$Path)
@@ -744,6 +880,8 @@ function Get-DiscMetadata {
     }
 
     $result = @{ Album = $null; Artist = $null; DiscNum = $null; TotalDiscs = $null; ReleaseChoice = $null; DiscId = $null; ReleaseId = $null; TrackCount = $null }
+    # cyanrip's output, kept for the track-length search when the disc ID is not found
+    $result.QueryOutput = $output
 
     # Capture the disc's raw TOC track count independently of everything else below -
     # this comes straight from cyanrip's own disc read, not from MusicBrainz/CDDB, so
@@ -1956,9 +2094,46 @@ try { # try block wraps main processing - catch handles ProcessQueue failures
 # ========== DISC METADATA DISCOVERY ==========
 # When -album is not provided and not in ProcessQueue mode, auto-discover from disc
 $script:ReleaseChoice = $null
+$script:TrackLengthMatch = $null
 if (-not $album -and -not $script:IsProcessingQueue) {
     Write-Timestamp "Disc metadata discovery started"
     $discMeta = Get-DiscMetadata -DriveLetter $driveLetter
+
+    # Disc ID not in MusicBrainz (or no answer for it): look for the album by its track
+    # lengths before asking for a name (see Find-ReleasesByTrackLengths).
+    if ($discMeta -and -not $discMeta.Album -and -not $discMeta.ReleaseChoice) {
+        $toc = Get-DiscTocQuery -CyanripOutput $discMeta.QueryOutput
+        if (-not $toc) {
+            # cyanrip stopped before printing the track positions (MusicBrainz 503):
+            # read them again without the network
+            $toc = Get-DiscTocQuery -CyanripOutput @(& cyanrip -I -N -d $driveLetter -s 0 2>&1 | ForEach-Object { "$_" })
+        }
+        if ($toc) {
+            Write-Host "Searching MusicBrainz for albums with the same track lengths..." -ForegroundColor Yellow
+            $lengthMatches = @(Find-ReleasesByTrackLengths -Toc $toc)
+            Write-Log "Track-length search: $($lengthMatches.Count) candidate(s) for TOC $toc"
+            $pick = if ($lengthMatches.Count -gt 0) { Select-TrackLengthMatch -Candidates $lengthMatches } else { $null }
+            if ($pick) {
+                $discMeta.Album = $pick.Album
+                $discMeta.Artist = ConvertFrom-CyanripArtist $pick.Artist
+                $discMeta.TotalDiscs = $pick.TotalDiscs
+                $discMeta.DiscNum = $pick.DiscNum
+                $discMeta.Titles = @{ Artist = $pick.Artist; Album = $pick.Album; Tracks = @($pick.Tracks) }
+                $discMeta.TitlesSource = "MusicBrainz track lengths"
+                # cyanrip's own lookup would fail on this disc ID: rip with -N and name the
+                # files from these titles afterwards
+                $script:TrackLengthMatch = $pick
+                Write-Log "Track-length match picked: $($pick.Artist) - $($pick.Album) (release $($pick.ReleaseId), worst track $($pick.MaxOff)s off)"
+                if ($discMeta.DiscId) {
+                    $n = @($pick.Tracks).Count
+                    Write-Host "  To add this disc to that album on MusicBrainz (needs a login), so the next rip finds it straight away:" -ForegroundColor Gray
+                    Write-Host "  https://musicbrainz.org/cdtoc/attach?id=$($discMeta.DiscId)&tracks=$n&toc=$toc" -ForegroundColor Cyan
+                }
+            } elseif ($lengthMatches.Count -eq 0) {
+                Write-Host "No album with these track lengths either." -ForegroundColor Yellow
+            }
+        }
+    }
 
     # Keep a release the user already picked even if the rest of discovery failed,
     # otherwise cyanrip re-prompts for it after the "no more inputs" banner.
@@ -2836,6 +3011,13 @@ if ($Retries -ge 1) {
 $hasLossy = ($formatList | Where-Object { $_ -in $lossyFormats }).Count -gt 0
 if ($Quality -gt 0 -and $hasLossy) {
     $cyanripArgs += @("-b", "$Quality")
+}
+
+# Picked by track lengths: MusicBrainz does not know this disc ID, so cyanrip's own lookup
+# would only fail. Rip with -N; the saved titles name the files afterwards.
+if ($script:TrackLengthMatch -and -not $skipMusicBrainz) {
+    $skipMusicBrainz = $true
+    Write-Log "Ripping with -N: album picked by track lengths (disc ID not in MusicBrainz)"
 }
 
 # Add -N flag if user chose to skip MusicBrainz
@@ -3783,7 +3965,7 @@ if ($rippedTracks.Count -gt 0 -and $skipMusicBrainz -and $hasGenericNames -and -
     if ($dt.Tracks.Count -gt 0 -and (-not $script:DiscTrackTotal -or $dt.Tracks.Count -eq $script:DiscTrackTotal)) {
         $script:CddbResult = $dt
         $script:TitleSource = $dt.Source
-        $script:MetadataSource = if ($dt.Source -eq 'CDDB') { 'CDDB' } else { 'MusicBrainz (saved before the rip)' }
+        $script:MetadataSource = if ($dt.Source -eq 'CDDB') { 'CDDB' } elseif ($script:TrackLengthMatch) { 'MusicBrainz (track lengths)' } else { 'MusicBrainz (saved before the rip)' }
         Write-Host "`nUsing the $($dt.Tracks.Count) track names saved before the rip ($($dt.Source)): $($dt.Artist) - $($dt.Album)" -ForegroundColor Green
         Write-Log "Using track names saved at discovery ($($dt.Source), $($dt.Tracks.Count) tracks)"
     } else {

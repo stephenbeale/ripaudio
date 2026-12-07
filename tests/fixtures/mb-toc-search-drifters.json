@@ -1,0 +1,364 @@
+{
+ "releases": [
+  {
+   "id": "22b24648-5295-4c43-ac54-b70f58778ca4",
+   "title": "Glockaveli",
+   "date": "2025-05-02",
+   "country": "XW",
+   "artist-credit": [
+    {
+     "name": "Key Glock",
+     "joinphrase": ""
+    }
+   ],
+   "media": [
+    {
+     "position": 1,
+     "track-count": 10,
+     "tracks": [
+      {
+       "title": "Hallelujah",
+       "length": 157706
+      },
+      {
+       "title": "Glockaveli",
+       "length": 141266
+      },
+      {
+       "title": "Watch da Throne",
+       "length": 156080
+      },
+      {
+       "title": "No sweat",
+       "length": 155746
+      },
+      {
+       "title": "Sunny Dayz",
+       "length": 159333
+      },
+      {
+       "title": "Blue Devil",
+       "length": 139866
+      },
+      {
+       "title": "Cream Soda",
+       "length": 165226
+      },
+      {
+       "title": "3AM in ToKEYo",
+       "length": 146546
+      },
+      {
+       "title": "The Grinch",
+       "length": 135173
+      },
+      {
+       "title": "Papercutz",
+       "length": 167613
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "2910dc69-79d5-4534-b79b-6ff06a46c2fe",
+   "title": "Billboard Top Rock’n’Roll Hits: 1961",
+   "date": "",
+   "country": "CA",
+   "artist-credit": [
+    {
+     "name": "Various Artists",
+     "joinphrase": ""
+    }
+   ],
+   "media": [
+    {
+     "position": 1,
+     "track-count": 10,
+     "tracks": [
+      {
+       "title": "Tossin' and Turnin'",
+       "length": 157066
+      },
+      {
+       "title": "Runaway",
+       "length": 142026
+      },
+      {
+       "title": "Blue Moon",
+       "length": 135106
+      },
+      {
+       "title": "Runaround Sue",
+       "length": 163426
+      },
+      {
+       "title": "Quarter to Three",
+       "length": 150466
+      },
+      {
+       "title": "Will You Love Me Tomorrow",
+       "length": 163640
+      },
+      {
+       "title": "Take Good Care of My Baby",
+       "length": 158666
+      },
+      {
+       "title": "Please Mr. Postman",
+       "length": 148893
+      },
+      {
+       "title": "Mother-in-Law",
+       "length": 157866
+      },
+      {
+       "title": "The Lion Sleeps Tonight",
+       "length": 160106
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "55f2fc23-6e27-4ddb-9485-fed3ee30b8a2",
+   "title": "Roy Orbison - American Music Legends",
+   "date": "2025",
+   "country": "US",
+   "artist-credit": [
+    {
+     "name": "Roy Orbison",
+     "joinphrase": ""
+    }
+   ],
+   "media": [
+    {
+     "position": 1,
+     "track-count": 10,
+     "tracks": [
+      {
+       "title": "Oh, Pretty Woman",
+       "length": 178000
+      },
+      {
+       "title": "Only The Lonely (Know The Way I Feel)",
+       "length": 147000
+      },
+      {
+       "title": "In Dreams",
+       "length": 170000
+      },
+      {
+       "title": "Running Scared",
+       "length": 132000
+      },
+      {
+       "title": "Crying",
+       "length": 167000
+      },
+      {
+       "title": "Dream Baby (How Long Must I Dream)",
+       "length": 155000
+      },
+      {
+       "title": "Blue Angel",
+       "length": 171000
+      },
+      {
+       "title": "Mean Woman Blues",
+       "length": 146000
+      },
+      {
+       "title": "Blue Bayou",
+       "length": 150000
+      },
+      {
+       "title": "It's Over",
+       "length": 166000
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "7ba87f79-be19-4e2a-8e9c-559a713e5f16",
+   "title": "American Music Legends",
+   "date": "2005",
+   "country": null,
+   "artist-credit": [
+    {
+     "name": "Roy Orbison",
+     "joinphrase": ""
+    }
+   ],
+   "media": [
+    {
+     "position": 1,
+     "track-count": 10,
+     "tracks": [
+      {
+       "title": "Oh, Pretty Woman",
+       "length": 178000
+      },
+      {
+       "title": "Only the Lonely (Know the Way I Feel)",
+       "length": 147000
+      },
+      {
+       "title": "In Dreams",
+       "length": 170000
+      },
+      {
+       "title": "Running Scared",
+       "length": 132000
+      },
+      {
+       "title": "Crying",
+       "length": 167000
+      },
+      {
+       "title": "Dream Baby (How long Must I Dream)",
+       "length": 155000
+      },
+      {
+       "title": "Blue Angel",
+       "length": 171000
+      },
+      {
+       "title": "Mean Woman Blues",
+       "length": 146000
+      },
+      {
+       "title": "Blue Bayou",
+       "length": 150000
+      },
+      {
+       "title": "It's Over",
+       "length": 166000
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "9c96f961-9f3c-4982-9a0b-e279077dd6ea",
+   "title": "Saturday Night At The Movies",
+   "date": "",
+   "country": "FR",
+   "artist-credit": [
+    {
+     "name": "The Drifters",
+     "joinphrase": ""
+    }
+   ],
+   "media": [
+    {
+     "position": 1,
+     "track-count": 10,
+     "tracks": [
+      {
+       "title": "Up on the Roof",
+       "length": 156066
+      },
+      {
+       "title": "Saturday Night at the Movies",
+       "length": 159960
+      },
+      {
+       "title": "Save the Last Dance for Me",
+       "length": 156600
+      },
+      {
+       "title": "There Goes My Baby",
+       "length": 135373
+      },
+      {
+       "title": "This Magic Moment",
+       "length": 159866
+      },
+      {
+       "title": "Dance With Me",
+       "length": 145426
+      },
+      {
+       "title": "On Broadway",
+       "length": 177106
+      },
+      {
+       "title": "Sweets for My Sweet",
+       "length": 156360
+      },
+      {
+       "title": "Please Stay",
+       "length": 133173
+      },
+      {
+       "title": "Under the Boardwalk",
+       "length": 161933
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "f9746ca1-00fd-4d77-a6fb-73b764ec81ba",
+   "title": "Billboard Top Rock’n’Roll Hits: 1961",
+   "date": "1988",
+   "country": "US",
+   "artist-credit": [
+    {
+     "name": "Various Artists",
+     "joinphrase": ""
+    }
+   ],
+   "media": [
+    {
+     "position": 1,
+     "track-count": 10,
+     "tracks": [
+      {
+       "title": "Tossin' and Turnin'",
+       "length": 157066
+      },
+      {
+       "title": "Runaway",
+       "length": 142066
+      },
+      {
+       "title": "Blue Moon",
+       "length": 135293
+      },
+      {
+       "title": "Runaround Sue",
+       "length": 163240
+      },
+      {
+       "title": "Quarter to Three",
+       "length": 150533
+      },
+      {
+       "title": "Will You Love Me Tomorrow",
+       "length": 163560
+      },
+      {
+       "title": "Take Good Care of My Baby",
+       "length": 158706
+      },
+      {
+       "title": "Please Mr. Postman",
+       "length": 148160
+      },
+      {
+       "title": "Mother-In-Law",
+       "length": 158533
+      },
+      {
+       "title": "The Lion Sleeps Tonight",
+       "length": 160173
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
