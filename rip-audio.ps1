@@ -1773,6 +1773,25 @@ function Get-QuickDiscIdentity {
     }
 }
 
+# The drive to rip without asking, when there is more than one: the first free drive with
+# an audio CD in it, else the only free drive. $null when that is not clear (no audio CD and
+# several free drives, or none free) - then the user picks. Returns
+# @{ Drive; OtherAudio } (OtherAudio = the other free drives holding an audio CD).
+# -LabelOf is a seam for tests: param($letter) -> volume label.
+function Select-AutoAudioDrive {
+    param(
+        [object[]]$Drives,
+        [string[]]$BusyLetters = @(),
+        [scriptblock]$LabelOf = { param($l) Get-RipAudioDiscLabel -DriveLetter $l }
+    )
+    $free = @($Drives | Where-Object { $_ -and $BusyLetters -notcontains $_.Drive })
+    if ($free.Count -eq 0) { return $null }
+    $audio = @($free | Where-Object { (& $LabelOf $_.Drive) -eq 'Audio CD' })
+    if ($audio.Count -gt 0) { return @{ Drive = $audio[0]; OtherAudio = @($audio | Select-Object -Skip 1) } }
+    if ($free.Count -eq 1) { return @{ Drive = $free[0]; OtherAudio = @() } }
+    return $null
+}
+
 # Formats one drive listing line: letter, model, disc label if any, busy/free state.
 # $Selected marks the drive with an arrow, matching ripdisc's "<--" convention.
 function Write-DriveListLine {
@@ -1813,6 +1832,26 @@ if (-not $Drive) {
         Write-Host "Detected optical drive:" -ForegroundColor Gray
         Write-DriveListLine -DriveInfo $onlyDrive -Selected $true
     } else {
+        # Take the next free drive with an audio CD without asking (Select-AutoAudioDrive).
+        # With more audio CDs free, offer the others for 10 s; Enter or no answer = this one.
+        $auto = Select-AutoAudioDrive -Drives $opticalDrives -BusyLetters $busyDriveLetters
+        if ($auto) {
+            Write-Host "Optical drives:" -ForegroundColor Cyan
+            for ($i = 0; $i -lt $opticalDrives.Count; $i++) {
+                Write-Host -NoNewline "  $($i + 1): " -ForegroundColor White
+                Write-DriveListLine -DriveInfo $opticalDrives[$i] -Selected ($opticalDrives[$i].Drive -eq $auto.Drive.Drive)
+            }
+            $Drive = $auto.Drive.Drive
+            if ($auto.OtherAudio.Count -gt 0) {
+                $otherNums = @($auto.OtherAudio | ForEach-Object { "$([array]::IndexOf(@($opticalDrives | ForEach-Object { $_.Drive }), $_.Drive) + 1)" })
+                $pickedKey = Read-ChoiceWithTimeout -Prompt "Ripping $Drive - type $($otherNums -join '/') for another audio CD" -Keys $otherNums -Default "$Drive" -Seconds 10
+                if ($otherNums -contains $pickedKey) { $Drive = $opticalDrives[[int]$pickedKey - 1].Drive }
+            }
+            Write-Host "Using $Drive (next free drive with an audio CD; -Drive picks another)" -ForegroundColor Green
+            Write-Log "Drive picked automatically: $Drive"
+        }
+    }
+    if (-not $Drive -and $opticalDrives.Count -gt 1) {
         Write-Host "Multiple optical drives detected:" -ForegroundColor Cyan
         for ($i = 0; $i -lt $opticalDrives.Count; $i++) {
             Write-Host -NoNewline "  $($i + 1): " -ForegroundColor White
