@@ -1,0 +1,255 @@
+Checking D: for cdrom...
+		CDROM sensed: HL-DT-ST DVDRAM GP75N     1.01
+Opening drive...
+MusicBrainz URL:
+https://musicbrainz.org/cdtoc/attach?toc=1+10+115823+183+11888+23885+35630+45783+57773+68680+81963+93690+103678&tracks=10&id=UFE9NvjIrxIDDzcpxzOys2j3XjY-
+Release ID unavailable, cannot search Cover Art DB!
+Log(s) will be written to:
+    Unknown disc (0306) [FLAC]/Unknown disc (0306).log
+CUE files will be written to:
+    Unknown disc (0306) [FLAC]/Unknown disc (0306).cue
+cyanrip 0.9.3 (063d848)
+System device:  D:
+Device model:   HL-DT-ST DVDRAM GP75N     1.01
+Offset:         +0 samples
+Overread:       +0 frames
+Overread mode:  fill with silence in lead-in/lead-out
+Speed:          default (unchangeable)
+C2 errors:      supported by drive
+Paranoia level: max
+Frame retries:  10
+HDCD decoding:  disabled
+Album Art:      none
+Outputs:        flac
+Disc tracks:    10
+Tracks to rip:  all
+DiscID:         UFE9NvjIrxIDDzcpxzOys2j3XjY-
+CDDB ID:        7A06060A
+Disc MCN:       0306280000014
+Album:          Unknown disc (0306)
+AccurateRip:    found
+Total time:     00:25:42.150
+Gaps:
+    33 frame unmarked gap between lead-in and track 1, marking as a pregap
+    33 frame pregap in track 1, unmerged
+Tracks:
+Track 1 info:
+  Preemphasis:   none detected
+  Properties:
+    Duration:    00:02:36.120
+    Samples:     6882540
+    Frames:      11705
+    Pregap LSN:  0 (duration: 00:00:00.000)
+    Start LSN:   33
+    End LSN:     11737
+  Accurip:       disc found in database (max confidence: 1)
+  Metadata:
+    track:      1
+    tracktotal: 10
+    disc_mcn:   0306280000014
+    discid:     UFE9NvjIrxIDDzcpxzOys2j3XjY-
+    cddb:       7A06060A
+    media_type: CD
+    comment:    cyanrip 0.9.3
+    album:      Unknown disc (0306)
+    title:      Unknown track
+  File(s):
+    Unknown disc (0306) [FLAC]/01 - Unknown track.flac
+Track 2 info:
+  Preemphasis:   none detected
+  Properties:
+    Duration:    00:02:39.120
+    Samples:     7054236
+    Frames:      11997
+    Pregap LSN:  none
+    Start LSN:   11738
+    End LSN:     23734
+  Accurip:       disc found in database (max confidence: 1)
+  Metadata:
+    track:      2
+    tracktotal: 10
+    disc_mcn:   0306280000014
+    discid:     UFE9NvjIrxIDDzcpxzOys2j3XjY-
+    cddb:       7A06060A
+    media_type: CD
+    comment:    cyanrip 0.9.3
+    album:      Unknown disc (0306)
+    title:      Unknown track
+  File(s):
+    Unknown disc (0306) [FLAC]/02 - Unknown track.flac
+Track 3 info:
+  Preemphasis:   none detected
+  Properties:
+    Duration:    00:02:36.120
+    Samples:     6906060
+    Frames:      11745
+    Pregap LSN:  none
+    Start LSN:   23735
+    End LSN:     35479
+  Accurip:       disc found in database (max confidence: 1)
+  Metadata:
+    track:      3
+    tracktotal: 10
+    disc_mcn:   0306280000014
+    discid:     UFE9NvjIrxIDDzcpxzOys2j3XjY-
+    cddb:       7A06060A
+    media_type: CD
+    comment:    cyanrip 0.9.3
+    album:      Unknown disc (0306)
+    title:      Unknown track
+  File(s):
+    Unknown disc (0306) [FLAC]/03 - Unknown track.flac
+Track 4 info:
+  Preemphasis:   none detected
+  Properties:
+    Duration:    00:02:15.120
+    Samples:     5969964
+    Frames:      10153
+    Pregap LSN:  none
+    Start LSN:   35480
+    End LSN:     45632
+  Accurip:       disc found in database (max confidence: 1)
+  Metadata:
+    track:      4
+    tracktotal: 10
+    disc_mcn:   0306280000014
+    discid:     UFE9NvjIrxIDDzcpxzOys2j3XjY-
+    cddb:       7A06060A
+    media_type: CD
+    comment:    cyanrip 0.9.3
+    album:      Unknown disc (0306)
+    title:      Unknown track
+  File(s):
+    Unknown disc (0306) [FLAC]/04 - Unknown track.flac
+Track 5 info:
+  Preemphasis:   none detected
+  Properties:
+    Duration:    00:02:39.120
+    Samples:     7050120
+    Frames:      11990
+    Pregap LSN:  none
+    Start LSN:   45633
+    End LSN:     57622
+  Accurip:       disc found in database (max confidence: 1)
+  Metadata:
+    track:      5
+    tracktotal: 10
+    disc_mcn:   0306280000014
+    discid:     UFE9NvjIrxIDDzcpxzOys2j3XjY-
+    cddb:       7A06060A
+    media_type: CD
+    comment:    cyanrip 0.9.3
+    album:      Unknown disc (0306)
+    title:      Unknown track
+  File(s):
+    Unknown disc (0306) [FLAC]/05 - Unknown track.flac
+Track 6 info:
+  Preemphasis:   none detected
+  Properties:
+    Duration:    00:02:25.120
+    Samples:     6413316
+    Frames:      10907
+    Pregap LSN:  none
+    Start LSN:   57623
+    End LSN:     68529
+  Accurip:       disc found in database (max confidence: 1)
+  Metadata:
+    track:      6
+    tracktotal: 10
+    disc_mcn:   0306280000014
+    discid:     UFE9NvjIrxIDDzcpxzOys2j3XjY-
+    cddb:       7A06060A
+    media_type: CD
+    comment:    cyanrip 0.9.3
+    album:      Unknown disc (0306)
+    title:      Unknown track
+  File(s):
+    Unknown disc (0306) [FLAC]/06 - Unknown track.flac
+Track 7 info:
+  Preemphasis:   none detected
+  Properties:
+    Duration:    00:02:57.120
+    Samples:     7810404
+    Frames:      13283
+    Pregap LSN:  none
+    Start LSN:   68530
+    End LSN:     81812
+  Accurip:       disc found in database (max confidence: 1)
+  Metadata:
+    track:      7
+    tracktotal: 10
+    disc_mcn:   0306280000014
+    discid:     UFE9NvjIrxIDDzcpxzOys2j3XjY-
+    cddb:       7A06060A
+    media_type: CD
+    comment:    cyanrip 0.9.3
+    album:      Unknown disc (0306)
+    title:      Unknown track
+  File(s):
+    Unknown disc (0306) [FLAC]/07 - Unknown track.flac
+Track 8 info:
+  Preemphasis:   none detected
+  Properties:
+    Duration:    00:02:36.120
+    Samples:     6895476
+    Frames:      11727
+    Pregap LSN:  none
+    Start LSN:   81813
+    End LSN:     93539
+  Accurip:       disc found in database (max confidence: 1)
+  Metadata:
+    track:      8
+    tracktotal: 10
+    disc_mcn:   0306280000014
+    discid:     UFE9NvjIrxIDDzcpxzOys2j3XjY-
+    cddb:       7A06060A
+    media_type: CD
+    comment:    cyanrip 0.9.3
+    album:      Unknown disc (0306)
+    title:      Unknown track
+  File(s):
+    Unknown disc (0306) [FLAC]/08 - Unknown track.flac
+Track 9 info:
+  Preemphasis:   none detected
+  Properties:
+    Duration:    00:02:13.120
+    Samples:     5872944
+    Frames:      9988
+    Pregap LSN:  none
+    Start LSN:   93540
+    End LSN:     103527
+  Accurip:       disc found in database (max confidence: 1)
+  Metadata:
+    track:      9
+    tracktotal: 10
+    disc_mcn:   0306280000014
+    discid:     UFE9NvjIrxIDDzcpxzOys2j3XjY-
+    cddb:       7A06060A
+    media_type: CD
+    comment:    cyanrip 0.9.3
+    album:      Unknown disc (0306)
+    title:      Unknown track
+  File(s):
+    Unknown disc (0306) [FLAC]/09 - Unknown track.flac
+Track 10 info:
+  Preemphasis:   none detected
+  Properties:
+    Duration:    00:02:41.120
+    Samples:     7141260
+    Frames:      12145
+    Pregap LSN:  none
+    Start LSN:   103528
+    End LSN:     115672
+  Accurip:       disc found in database (max confidence: 1)
+  Metadata:
+    track:      10
+    tracktotal: 10
+    disc_mcn:   0306280000014
+    discid:     UFE9NvjIrxIDDzcpxzOys2j3XjY-
+    cddb:       7A06060A
+    media_type: CD
+    comment:    cyanrip 0.9.3
+    album:      Unknown disc (0306)
+    title:      Unknown track
+  File(s):
+    Unknown disc (0306) [FLAC]/10 - Unknown track.flac

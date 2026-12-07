@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here.
 
+## 2026-12-07 - Album Found by Its Track Lengths When the Disc ID Is Unknown
+
+### Added
+- **A disc MusicBrainz does not know by its disc ID is now looked up by its track lengths before "Album name (required)" is asked.** Usually it is another pressing of an album MusicBrainz does know: same number of tracks, nearly the same lengths. One request (`discid/-?toc=...&inc=artist-credits+recordings`, no key) brings the albums and their track names. They are shown in a table, best fit first, with how far the worst track is off ("match", or "20s off"). When the first row matches (every track within 3 s), Enter takes it; otherwise Enter means none of these and the album name prompt follows as before. A pick names the album folder and artist, rips with `-N` (cyanrip's own lookup would only fail on this disc ID), names and tags the files from the picked album afterwards, and prints the MusicBrainz link that adds this disc ID to the album. Trigger: The Drifters - Saturday Night At The Movies (disc ID 404, barcode no hits) went straight to the album name prompt; the track-length search had it first, all 10 tracks within 1 s, the other suggestions 20-28 s off.
+- tests/Test-TrackLengthSearch.ps1 36/36 (Windows PowerShell and pwsh), with that disc's real cyanrip output and MusicBrainz answer as fixtures.
+- **With more than one drive, the next free drive with an audio CD is used without asking** (`Select-AutoAudioDrive`). Busy drives (another rip, or claimed by another window) are skipped and never read; a DVD is passed over. If other free drives also hold an audio CD, their numbers are offered for 10 s ("Ripping D: - type 2 for another audio CD"); Enter or no answer keeps the first. With no audio CD and only one free drive, that drive is used. "Select drive (1-N)" is only asked when none of this settles it. `-Drive` still picks a drive directly.
+- tests/Test-AutoDrivePick.ps1 11/11 (Windows PowerShell and pwsh).
+
+### Changed
+- **cyanrip's disc lookup is tried 3 times in all, not 4** (retries after 5 s and 10 s; the 15 s one is gone). On a busy MusicBrainz the fourth try never seemed to help, and the smaller lookups and the track-length search still follow. Waiting before them drops from 30 s to 15 s.
+
 ## 2026-12-05 - End Screen: Waffley Removed From the Other-Tools List
 
 ### Changed
