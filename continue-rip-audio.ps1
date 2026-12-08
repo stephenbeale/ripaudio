@@ -350,6 +350,171 @@ function Test-TrackIntegrity {
     return (Get-Item -LiteralPath $FilePath).Length -gt 10240
 }
 
+# ========== LOCAL STAGING (ported from rip-audio.ps1 - keep in sync) ==========
+# cyanrip writes to a local staging folder; each finished track is copied to the output,
+# flushed to the drive, then removed from staging, so a shutdown mid-rip loses at most the
+# track being ripped (2026-11-27: PC turned off, every FLAC on the USB drive was 0 bytes).
+$script:AudioExtensions = @(".flac", ".mp3", ".opus", ".m4a", ".wav", ".aac")
+
+function Get-RipStagingRoot {
+    param([string]$FinalOutputDir, [string]$BaseDir = (Join-Path $env:LOCALAPPDATA 'RipTools\ripaudio-staging'))
+    $md5 = [System.Security.Cryptography.MD5]::Create()
+    try {
+        $bytes = $md5.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($FinalOutputDir.TrimEnd('\').ToLowerInvariant()))
+    } finally { $md5.Dispose() }
+    $key = (($bytes | Select-Object -First 6 | ForEach-Object { $_.ToString('x2') }) -join '')
+    return (Join-Path $BaseDir $key)
+}
+
+function Get-AudioFileTrackNumber {
+    param([string]$Name, [int]$DiscNum = 0)
+    $base = [System.IO.Path]::GetFileNameWithoutExtension($Name)
+    if ($base -match '^(\d+)\.(\d+)\s*-') {
+        if ($DiscNum -gt 0 -and [int]$Matches[1] -ne $DiscNum) { return $null }
+        return [int]$Matches[2]
+    }
+    if ($base -match '^(\d+)\s*-') {
+        if ($DiscNum -gt 0) { return $null }
+        return [int]$Matches[1]
+    }
+    return $null
+}
+
+function Save-FileDurably {
+    param([string]$Source, [string]$Destination)
+    $destDir = Split-Path -Parent $Destination
+    if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Path $destDir -Force | Out-Null }
+    $partial = "$Destination.partial"
+    Copy-Item -LiteralPath $Source -Destination $partial -Force
+    $fs = [System.IO.File]::Open($partial, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    try { $fs.Flush($true) } finally { $fs.Dispose() }
+    if ((Get-Item -LiteralPath $partial).Length -ne (Get-Item -LiteralPath $Source).Length) {
+        Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
+        throw "copy of $(Split-Path -Leaf $Source) is incomplete"
+    }
+    if (Test-Path -LiteralPath $Destination) { Remove-Item -LiteralPath $Destination -Force }
+    Move-Item -LiteralPath $partial -Destination $Destination
+    Remove-Item -LiteralPath $Source -Force -ErrorAction SilentlyContinue
+}
+
+function Move-StagedTrack {
+    param([string]$StagingRoot, [string]$FinalRoot, [int]$TrackNum, [int]$DiscNum = 0)
+    $saved = @()
+    if (-not (Test-Path -LiteralPath $StagingRoot)) { return $saved }
+    $staged = @(Get-ChildItem -LiteralPath $StagingRoot -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Extension -in $script:AudioExtensions -and (Get-AudioFileTrackNumber -Name $_.Name -DiscNum $DiscNum) -eq $TrackNum })
+    foreach ($f in $staged) {
+        if (-not (Test-TrackIntegrity -FilePath $f.FullName)) { continue }
+        $rel = $f.FullName.Substring($StagingRoot.TrimEnd('\').Length).TrimStart('\')
+        $dest = Join-Path $FinalRoot $rel
+        $destDir = Split-Path -Parent $dest
+        if (Test-Path -LiteralPath $destDir) {
+            Get-ChildItem -LiteralPath $destDir -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Extension -eq $f.Extension -and $_.Name -ne $f.Name -and
+                    (Get-AudioFileTrackNumber -Name $_.Name -DiscNum $DiscNum) -eq $TrackNum -and
+                    ($_.Length -eq 0 -or -not (Test-TrackIntegrity -FilePath $_.FullName)) } |
+                ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+        }
+        Save-FileDurably -Source $f.FullName -Destination $dest
+        # A good copy replaces any .unchecked copy an earlier stopped run left for it.
+        Remove-Item -LiteralPath "$dest.unchecked" -Force -ErrorAction SilentlyContinue
+        $saved += $rel
+    }
+    return $saved
+}
+
+# 2026-12-08 (The Drifters - The Collection): a stopped rip deleted every track in
+# staging that failed the check, then just failed, so whatever it had read was gone and
+# nothing said where anything went. Now it offers to move them into the album folder
+# (Enter, and the choice when nobody can answer) or delete them. A moved file keeps its
+# name plus ".unchecked", so no resume, re-rip or tagging step takes it for a finished
+# track; rename it back to .flac to play it. Empty (0-byte) files hold nothing and are
+# deleted without asking.
+function Resolve-UncheckedStagedTracks {
+    param(
+        [string]$StagingRoot,
+        [string]$FinalRoot,
+        [object[]]$Files,
+        [scriptblock]$Reader = { param($Prompt) Read-Host $Prompt },
+        [switch]$NoPrompt
+    )
+    $result = @{ Moved = @(); Deleted = @(); Choice = $null }
+    $files = @($Files | Where-Object { $_ -and (Test-Path -LiteralPath $_.FullName) })
+    foreach ($f in @($files | Where-Object { $_.Length -eq 0 })) {
+        Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
+        Write-Log "Deleted empty file from staging: $($f.Name)"
+        $result.Deleted += $f.Name
+    }
+    $rest = @($files | Where-Object { $_.Length -gt 0 } | Sort-Object Name)
+    if ($rest.Count -eq 0) { return $result }
+
+    $root = $StagingRoot.TrimEnd('\')
+    $plan = @($rest | ForEach-Object {
+        $rel = $_.FullName.Substring($root.Length).TrimStart('\')
+        [pscustomobject]@{ File = $_; Dest = (Join-Path $FinalRoot "$rel.unchecked") }
+    })
+    $destFolder = Split-Path -Parent $plan[0].Dest
+    Write-Host ""
+    Write-Host "The rip stopped with $($rest.Count) track file(s) that did not pass the check (probably cut short):" -ForegroundColor Yellow
+    foreach ($p in $plan) { Write-Host "  - $($p.File.Name) ($([math]::Round($p.File.Length / 1MB, 1)) MB)" -ForegroundColor Gray }
+    Write-Host "  [M] Move them to $destFolder (Enter)" -ForegroundColor White
+    Write-Host "  [D] Delete them" -ForegroundColor White
+
+    $choice = 'M'
+    if (-not $NoPrompt) {
+        $choice = $null
+        while (-not $choice) {
+            $answer = & $Reader "Choice (M/d)"
+            if ($null -eq $answer) { $choice = 'M'; break }
+            $answer = "$answer".Trim()
+            if ($answer -eq '' -or $answer -match '^[Mm]') { $choice = 'M' }
+            elseif ($answer -match '^[Dd]') { $choice = 'D' }
+            else { Write-Host "  Enter M or D" -ForegroundColor Yellow }
+        }
+    }
+    $result.Choice = $choice
+
+    if ($choice -eq 'D') {
+        foreach ($p in $plan) {
+            Remove-Item -LiteralPath $p.File.FullName -Force -ErrorAction SilentlyContinue
+            $result.Deleted += $p.File.Name
+        }
+        Write-Host "Deleted $($plan.Count) unchecked track file(s)." -ForegroundColor Yellow
+        Write-Log "User chose to delete $($plan.Count) unchecked track file(s) from staging: $(($plan | ForEach-Object { $_.File.Name }) -join ', ')"
+        return $result
+    }
+
+    foreach ($p in $plan) {
+        try {
+            Save-FileDurably -Source $p.File.FullName -Destination $p.Dest
+            $result.Moved += $p.Dest
+        } catch {
+            Write-Host "  Could not move $($p.File.Name): $_" -ForegroundColor Red
+            Write-Log "Could not move unchecked $($p.File.Name): $_"
+        }
+    }
+    if ($result.Moved.Count -gt 0) {
+        Write-Host "Moved $($result.Moved.Count) file(s) to $destFolder" -ForegroundColor Green
+        Write-Host "  They end in .unchecked: rename one back to its audio extension to play it." -ForegroundColor Gray
+        Write-Host "  Re-run the same command with the disc in the drive to rip those tracks properly." -ForegroundColor Gray
+        Write-Log "Moved $($result.Moved.Count) unchecked track file(s) to ${destFolder}: $(($result.Moved | ForEach-Object { Split-Path -Leaf $_ }) -join ', ')"
+    }
+    return $result
+}
+
+function Move-AllStagedFiles {
+    param([string]$StagingRoot, [string]$FinalRoot)
+    if (-not (Test-Path -LiteralPath $StagingRoot)) { return 0 }
+    $count = 0
+    foreach ($f in @(Get-ChildItem -LiteralPath $StagingRoot -Recurse -File -ErrorAction SilentlyContinue)) {
+        $rel = $f.FullName.Substring($StagingRoot.TrimEnd('\').Length).TrimStart('\')
+        Save-FileDurably -Source $f.FullName -Destination (Join-Path $FinalRoot $rel)
+        $count++
+    }
+    Remove-Item -LiteralPath $StagingRoot -Recurse -Force -ErrorAction SilentlyContinue
+    return $count
+}
+
 function Get-DiscTrackCount {
     param([string]$OutputDir, [string]$DriveLetter, [switch]$Fresh)
     # Synced with rip-audio.ps1's -Fresh switch (PR #145): skips the cue-file shortcut
@@ -961,7 +1126,13 @@ if ($StartFromStepNumber -le 1) {
                 else { $quotedArgs += $a }
             }
             $psi.Arguments = $quotedArgs -join ' '
-            $psi.WorkingDirectory = $WorkDir
+            $stagingRoot = $script:RipStagingRoot
+            if ($stagingRoot) {
+                if (-not (Test-Path -LiteralPath $stagingRoot)) { New-Item -ItemType Directory -Path $stagingRoot -Force | Out-Null }
+                $psi.WorkingDirectory = $stagingRoot
+            } else {
+                $psi.WorkingDirectory = $WorkDir
+            }
             $psi.RedirectStandardOutput = $true
             $psi.RedirectStandardError = $true
             $psi.UseShellExecute = $false
@@ -1036,6 +1207,18 @@ if ($StartFromStepNumber -le 1) {
                     if ($line -match 'Track\s+(\d+)\s+ripped and encoded successfully') {
                         $lastCompletedTrack = [int]$Matches[1]
                         $consecutiveCdioErrors = 0
+                        if ($stagingRoot) {
+                            try {
+                                $saved = @(Move-StagedTrack -StagingRoot $stagingRoot -FinalRoot $WorkDir -TrackNum $lastCompletedTrack)
+                                if ($saved.Count -gt 0) {
+                                    Write-Host "  Saved track $lastCompletedTrack to the output drive" -ForegroundColor DarkGreen
+                                    Write-Log "Track ${lastCompletedTrack}: saved to output ($($saved -join ', '))"
+                                }
+                            } catch {
+                                Write-Host "  Could not save track $lastCompletedTrack yet: $_ (will retry at the end)" -ForegroundColor Yellow
+                                Write-Log "Track ${lastCompletedTrack}: save failed: $_"
+                            }
+                        }
                     }
                     if ($line -match 'cdio error|Unknown, unrecoverable error reading data') {
                         $consecutiveCdioErrors++
@@ -1081,8 +1264,49 @@ if ($StartFromStepNumber -le 1) {
             }
 
             Show-RipProgress -Progress $ripProgress -Hide
+            # Same end-of-run sweep as rip-audio.ps1's copy: save checked tracks not yet
+            # saved, offer to move unchecked ones (.unchecked) or delete them, move the cue/log/cover, remove staging.
+            if ($stagingRoot) {
+                if ($killedDueToErrors) { try { $proc.WaitForExit(10000) | Out-Null } catch {} }
+                $unchecked = @()
+                foreach ($f in @(Get-ChildItem -LiteralPath $stagingRoot -Recurse -File -ErrorAction SilentlyContinue |
+                        Where-Object { $_.Extension -in $script:AudioExtensions })) {
+                    if (-not (Test-Path -LiteralPath $f.FullName)) { continue }
+                    $n = Get-AudioFileTrackNumber -Name $f.Name
+                    $ok = Test-TrackIntegrity -FilePath $f.FullName
+                    if ($null -ne $n -and $ok) {
+                        try { [void](Move-StagedTrack -StagingRoot $stagingRoot -FinalRoot $WorkDir -TrackNum $n) }
+                        catch { Write-Host "  Could not save $($f.Name): $_" -ForegroundColor Red; Write-Log "Save failed for $($f.Name): $_" }
+                    } elseif (-not $ok) {
+                        $unchecked += $f
+                    }
+                }
+                if ($unchecked.Count -gt 0) {
+                    $r = Resolve-UncheckedStagedTracks -StagingRoot $stagingRoot -FinalRoot $WorkDir -Files $unchecked -NoPrompt:([Console]::IsInputRedirected)
+                    if (-not $script:UncheckedStaged) { $script:UncheckedStaged = @{ Moved = @(); Deleted = @() } }
+                    $script:UncheckedStaged.Moved += @($r.Moved)
+                    $script:UncheckedStaged.Deleted += @($r.Deleted)
+                }
+                try {
+                    $moved = Move-AllStagedFiles -StagingRoot $stagingRoot -FinalRoot $WorkDir
+                    if ($moved -gt 0) { Write-Log "Moved $moved remaining file(s) (cue, log, cover) from staging to $finalOutputDir" }
+                } catch {
+                    Write-Host "  Could not move files from the staging folder ${stagingRoot}: $_" -ForegroundColor Red
+                    Write-Log "Staging sweep failed: $_"
+                }
+            }
+
             return @{ ExitCode = $proc.ExitCode; Output = $outputLines.ToArray(); Killed = $killedDueToErrors; LastCompletedTrack = $lastCompletedTrack }
         }
+
+        $script:RipStagingRoot = Get-RipStagingRoot -FinalOutputDir $finalOutputDir
+        if (Test-Path -LiteralPath $script:RipStagingRoot) {
+            Remove-Item -LiteralPath $script:RipStagingRoot -Recurse -Force -ErrorAction SilentlyContinue
+            Write-Log "Cleared leftover staging folder $script:RipStagingRoot"
+        }
+        New-Item -ItemType Directory -Path $script:RipStagingRoot -Force | Out-Null
+        Write-Host "Staging folder: $script:RipStagingRoot (each track is saved to the output drive as it finishes)" -ForegroundColor Gray
+        Write-Log "Staging folder: $script:RipStagingRoot"
 
         Push-Location -LiteralPath $parentDir
         try {
@@ -1097,7 +1321,11 @@ if ($StartFromStepNumber -le 1) {
         $postRipAudio = Get-ExistingAudioFiles
         $postRipValid = @($postRipAudio | Where-Object { $_.Length -gt 0 -and (Test-TrackIntegrity -FilePath $_.FullName) })
         if ($postRipValid.Count -eq 0) {
-            Stop-WithError -Step "STEP 1/4: cyanrip" -Message "cyanrip produced no usable audio this attempt (exit code $($result.ExitCode)). If the drive dropped mid-rip, reconnect it and re-run this same command."
+            $msg = "cyanrip produced no usable audio this attempt (exit code $($result.ExitCode)). If the drive dropped mid-rip, reconnect it and re-run this same command."
+            if ($script:UncheckedStaged -and @($script:UncheckedStaged.Moved).Count -gt 0) {
+                $msg += " The $(@($script:UncheckedStaged.Moved).Count) track file(s) it had read are in $finalOutputDir, ending in .unchecked."
+            }
+            Stop-WithError -Step "STEP 1/4: cyanrip" -Message $msg
         }
         if ($result.ExitCode -ne 0) {
             Write-Host "`nWARNING: cyanrip exited with code $($result.ExitCode), but $($postRipValid.Count) valid track(s) exist. Re-run this command again to try for the rest." -ForegroundColor Yellow

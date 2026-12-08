@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented here.
 
+## 2026-12-08 - A Stopped Rip Offers to Move Its Tracks Instead of Deleting Them
+
+### Fixed
+- **A rip stopped by the watchdog deleted the tracks it had read, then just failed.** Real case: The Drifters, The Collection (2026-12-06). The rip was stopped after track 4, tracks 1-5 in staging failed the check and were deleted ("Dropped unfinished file"), and the run ended in "produced no audio files", leaving no sign of where anything had gone. Now the script lists those files and asks `[M] Move them to <album folder> (Enter)` / `[D] Delete them`. Moved files keep their name plus `.unchecked`, so no resume, re-rip or tagging step takes them for finished tracks; rename one back to `.flac` to play it. When nobody can answer (queue mode, redirected input) they are moved. Empty (0-byte) files are still deleted. The failure message says where they went. When a later run saves a good copy of a track, its `.unchecked` copy is removed. Both rip-audio.ps1 and continue-rip-audio.ps1 (new `Resolve-UncheckedStagedTracks`).
+- The log line for the cue/log/cover sweep named the artist folder (cyanrip's working folder); it now names the album folder they go to.
+- tests/Test-Staging.ps1 52/52 (Windows PowerShell and pwsh).
+
+## 2026-11-27 - Tracks Survive a Shutdown Mid-Rip; Continue Offered After a Failure
+
+### Fixed
+- **Turning the PC off mid-rip lost every track, so nothing could be resumed.** Real case: The Chieftains, The Long Black Veil, ripping to G: (WD Elements, USB). cyanrip had read and logged tracks 1-8, but all 9 FLACs on G: were 0 bytes because the audio was still in Windows' write cache. cyanrip now writes to a local staging folder (`%LOCALAPPDATA%\RipTools\ripaudio-staging\<key per output folder>`). When cyanrip reports a track done, it is checked (`flac --test`), copied to the output under a `.partial` name, flushed to the drive, renamed, and removed from staging. A shutdown now loses at most the track being ripped, and the next run resumes after it. Older empty or broken files for the same track are replaced. At the end of each cyanrip run, checked tracks not yet saved and the cue, log and cover are moved across. Half-written tracks (watchdog kill, crash) are dropped, never left in the output. A re-run clears whatever a stopped run left in staging. Same change in `continue-rip-audio.ps1` (helpers copied; a test keeps the copies identical).
+- **"9 file(s) found but failed integrity check" for files that were simply empty.** The resume scan now says "N file(s) are empty (0 bytes): the rip was stopped before they were saved" and lists damaged files ("fail the FLAC check") separately. When no track is usable, it says option 1 deletes them first.
+
+### Added
+- **After a failure, rip-audio.ps1 offers `[C] Continue now with continue-rip-audio.ps1`**, filled in with the album, artist, failed step, drives, format and quality settings, and prints the same command for later. Like rip-disc.ps1's `[R]` hand-off to rip-audio.ps1. Enter stops as before. Not offered in `-ProcessQueue` mode or when the album folder does not exist yet.
+- tests/Test-Staging.ps1 38/38 (Windows PowerShell and pwsh). The cyanrip runner was also checked against a fake cyanrip: tracks saved during the run, the half-written last track dropped, staging removed.
 ## 2026-12-08 - "Open the Folder" Option When the Album Folder Already Exists
 
 ### Added
