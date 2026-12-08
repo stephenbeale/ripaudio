@@ -346,6 +346,40 @@ function Get-ReleaseArtistCredit {
 # Shows a countdown; a listed key answers at once, Enter takes the default. With console
 # input redirected (tests, piped input) it falls back to Read-Host, where an empty answer
 # or end of input is the default.
+function Read-ExistingFolderChoice {
+    # The "folder already exists" menus: options 1..Count, plus one more that opens the
+    # folder in Explorer so the existing files can be looked at before choosing. Opening
+    # it shows the same choice again; it never counts as an answer.
+    param(
+        [int]$Count,
+        [string]$Folder,
+        [scriptblock]$Reader = { param($Prompt) Read-Host $Prompt },
+        [scriptblock]$Opener = { param($Path) Start-Process explorer.exe -ArgumentList "`"$($Path.TrimEnd(''))`"" }
+    )
+    $open = $Count + 1
+    Write-Host "  [$open] Open the folder" -ForegroundColor Yellow
+    $numbers = @(1..$open | ForEach-Object { "$_" })
+    $list = (($numbers[0..($numbers.Count - 2)]) -join ', ') + ", or $open"
+    while ($true) {
+        $answer = & $Reader "Enter $list"
+        # End of input (closed stdin): the last real option, which is Abort in every
+        # menu that can abort (and "No - continue" in the version-suffix one).
+        if ($null -eq $answer) { return "$Count" }
+        $answer = "$answer".Trim()
+        if ($answer -eq "$open") {
+            if ($Folder -and (Test-Path -LiteralPath $Folder)) {
+                & $Opener $Folder
+                Write-Host "Opened $Folder - choose again:" -ForegroundColor Gray
+            } else {
+                Write-Host "The folder is not there any more: $Folder" -ForegroundColor Red
+            }
+            continue
+        }
+        if ($answer -in $numbers) { return $answer }
+        Write-Host "Invalid choice. Please enter $list." -ForegroundColor Red
+    }
+}
+
 function Read-ChoiceWithTimeout {
     param([string]$Prompt, [string[]]$Keys, [string]$Default, [int]$Seconds = 30)
     $keyAvailable = $null
@@ -2364,13 +2398,7 @@ if ($DiscNum -eq 0 -and (Test-Path -LiteralPath $finalOutputDir) -and -not $scri
         Write-Host "  [1] Yes - add a version suffix (e.g. Limited Edition, Import, Remaster)" -ForegroundColor Yellow
         Write-Host "  [2] No  - continue (resume/overwrite options will follow)" -ForegroundColor Yellow
 
-        $versionChoice = $null
-        while ($versionChoice -ne '1' -and $versionChoice -ne '2') {
-            $versionChoice = Read-Host "Enter 1 or 2"
-            if ($versionChoice -ne '1' -and $versionChoice -ne '2') {
-                Write-Host "Invalid choice. Please enter 1 or 2." -ForegroundColor Red
-            }
-        }
+        $versionChoice = Read-ExistingFolderChoice -Count 2 -Folder $finalOutputDir
 
         if ($versionChoice -eq '1') {
             $suffix = $null
@@ -2766,13 +2794,7 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
                     Write-Host "  [2] Re-rip all tracks from scratch" -ForegroundColor Yellow
                     Write-Host "  [3] Abort" -ForegroundColor Yellow
 
-                    $choice = $null
-                    while ($choice -ne '1' -and $choice -ne '2' -and $choice -ne '3') {
-                        $choice = Read-Host "Enter 1, 2, or 3"
-                        if ($choice -ne '1' -and $choice -ne '2' -and $choice -ne '3') {
-                            Write-Host "Invalid choice. Please enter 1, 2, or 3." -ForegroundColor Red
-                        }
-                    }
+                    $choice = Read-ExistingFolderChoice -Count 3 -Folder $finalOutputDir
 
                     if ($choice -eq '1') {
                         Write-Host "Skipping rip - using existing files." -ForegroundColor Green
@@ -2802,13 +2824,7 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
                     Write-Host "  [1] Continue (rip all tracks)" -ForegroundColor Yellow
                     Write-Host "  [2] Abort" -ForegroundColor Yellow
 
-                    $choice = $null
-                    while ($choice -ne '1' -and $choice -ne '2') {
-                        $choice = Read-Host "Enter 1 or 2"
-                        if ($choice -ne '1' -and $choice -ne '2') {
-                            Write-Host "Invalid choice. Please enter 1 or 2." -ForegroundColor Red
-                        }
-                    }
+                    $choice = Read-ExistingFolderChoice -Count 2 -Folder $finalOutputDir
 
                     if ($choice -eq '2') {
                         Write-Host "Aborted by user." -ForegroundColor Yellow
@@ -2867,13 +2883,7 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
                     Write-Host "  [2] Re-rip all tracks from scratch" -ForegroundColor Yellow
                     Write-Host "  [3] Abort" -ForegroundColor Yellow
 
-                    $choice = $null
-                    while ($choice -ne '1' -and $choice -ne '2' -and $choice -ne '3') {
-                        $choice = Read-Host "Enter 1, 2, or 3"
-                        if ($choice -ne '1' -and $choice -ne '2' -and $choice -ne '3') {
-                            Write-Host "Invalid choice. Please enter 1, 2, or 3." -ForegroundColor Red
-                        }
-                    }
+                    $choice = Read-ExistingFolderChoice -Count 3 -Folder $finalOutputDir
 
                     if ($choice -eq '1') {
                         $script:ResumeTrackList = ($missingTracks | ForEach-Object { $_.ToString() }) -join ","
@@ -2896,16 +2906,10 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
             } else {
                 Show-QuestionHint
                 Write-Host "Choose an option:" -ForegroundColor Cyan
-                Write-Host "  [1] Continue (may overwrite existing files)" -ForegroundColor Yellow
+                Write-Host "  [1] Continue (deletes the audio files already there, then rips the whole disc)" -ForegroundColor Yellow
                 Write-Host "  [2] Abort" -ForegroundColor Yellow
 
-                $choice = $null
-                while ($choice -ne '1' -and $choice -ne '2') {
-                    $choice = Read-Host "Enter 1 or 2"
-                    if ($choice -ne '1' -and $choice -ne '2') {
-                        Write-Host "Invalid choice. Please enter 1 or 2." -ForegroundColor Red
-                    }
-                }
+                $choice = Read-ExistingFolderChoice -Count 2 -Folder $finalOutputDir
 
                 if ($choice -eq '2') {
                     Write-Host "Aborted by user." -ForegroundColor Yellow

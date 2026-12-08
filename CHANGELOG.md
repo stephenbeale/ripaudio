@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here.
 
+## 2026-12-08 - "Open the Folder" Option When the Album Folder Already Exists
+
+### Added
+- **Every "folder already exists" menu has one more option: open the folder.** It opens the album folder in Explorer, then asks the same question again, so the files already there can be looked at before choosing. Covers the "Album folder already exists" (version suffix) menu, "Skip rip? (all tracks present)", the resume menu, "No valid tracks found" and the [1] Continue / [2] Abort menu used when the track count is unknown. New `Read-ExistingFolderChoice`; end of input picks the last real option (Abort) instead of looping. tests/Test-OpenFolderChoice.ps1 14/14 (Windows PowerShell and pwsh).
+
+### Changed
+- "[1] Continue (may overwrite existing files)" now says what it does: "deletes the audio files already there, then rips the whole disc".
+
 ## 2026-12-08 - Look-Alike Releases Shown Once, Punctuation Made Plain
 
 ### Changed
