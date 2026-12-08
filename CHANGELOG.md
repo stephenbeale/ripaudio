@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here.
 
+## 2026-12-08 - A Stopped Rip Offers to Move Its Tracks Instead of Deleting Them
+
+### Fixed
+- **A rip stopped by the watchdog deleted the tracks it had read, then just failed.** Real case: The Drifters, The Collection (2026-12-06). The rip was stopped after track 4, tracks 1-5 in staging failed the check and were deleted ("Dropped unfinished file"), and the run ended in "produced no audio files", leaving no sign of where anything had gone. Now the script lists those files and asks `[M] Move them to <album folder> (Enter)` / `[D] Delete them`. Moved files keep their name plus `.unchecked`, so no resume, re-rip or tagging step takes them for finished tracks; rename one back to `.flac` to play it. When nobody can answer (queue mode, redirected input) they are moved. Empty (0-byte) files are still deleted. The failure message says where they went. When a later run saves a good copy of a track, its `.unchecked` copy is removed. Both rip-audio.ps1 and continue-rip-audio.ps1 (new `Resolve-UncheckedStagedTracks`).
+- The log line for the cue/log/cover sweep named the artist folder (cyanrip's working folder); it now names the album folder they go to.
+- tests/Test-Staging.ps1 52/52 (Windows PowerShell and pwsh).
+
 ## 2026-11-27 - Tracks Survive a Shutdown Mid-Rip; Continue Offered After a Failure
 
 ### Fixed

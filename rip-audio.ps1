@@ -359,9 +359,90 @@ function Move-StagedTrack {
                 ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
         }
         Save-FileDurably -Source $f.FullName -Destination $dest
+        # A good copy replaces any .unchecked copy an earlier stopped run left for it.
+        Remove-Item -LiteralPath "$dest.unchecked" -Force -ErrorAction SilentlyContinue
         $saved += $rel
     }
     return $saved
+}
+
+# 2026-12-08 (The Drifters - The Collection): a stopped rip deleted every track in
+# staging that failed the check, then just failed, so whatever it had read was gone and
+# nothing said where anything went. Now it offers to move them into the album folder
+# (Enter, and the choice when nobody can answer) or delete them. A moved file keeps its
+# name plus ".unchecked", so no resume, re-rip or tagging step takes it for a finished
+# track; rename it back to .flac to play it. Empty (0-byte) files hold nothing and are
+# deleted without asking.
+function Resolve-UncheckedStagedTracks {
+    param(
+        [string]$StagingRoot,
+        [string]$FinalRoot,
+        [object[]]$Files,
+        [scriptblock]$Reader = { param($Prompt) Read-Host $Prompt },
+        [switch]$NoPrompt
+    )
+    $result = @{ Moved = @(); Deleted = @(); Choice = $null }
+    $files = @($Files | Where-Object { $_ -and (Test-Path -LiteralPath $_.FullName) })
+    foreach ($f in @($files | Where-Object { $_.Length -eq 0 })) {
+        Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
+        Write-Log "Deleted empty file from staging: $($f.Name)"
+        $result.Deleted += $f.Name
+    }
+    $rest = @($files | Where-Object { $_.Length -gt 0 } | Sort-Object Name)
+    if ($rest.Count -eq 0) { return $result }
+
+    $root = $StagingRoot.TrimEnd('\')
+    $plan = @($rest | ForEach-Object {
+        $rel = $_.FullName.Substring($root.Length).TrimStart('\')
+        [pscustomobject]@{ File = $_; Dest = (Join-Path $FinalRoot "$rel.unchecked") }
+    })
+    $destFolder = Split-Path -Parent $plan[0].Dest
+    Write-Host ""
+    Write-Host "The rip stopped with $($rest.Count) track file(s) that did not pass the check (probably cut short):" -ForegroundColor Yellow
+    foreach ($p in $plan) { Write-Host "  - $($p.File.Name) ($([math]::Round($p.File.Length / 1MB, 1)) MB)" -ForegroundColor Gray }
+    Write-Host "  [M] Move them to $destFolder (Enter)" -ForegroundColor White
+    Write-Host "  [D] Delete them" -ForegroundColor White
+
+    $choice = 'M'
+    if (-not $NoPrompt) {
+        $choice = $null
+        while (-not $choice) {
+            $answer = & $Reader "Choice (M/d)"
+            if ($null -eq $answer) { $choice = 'M'; break }
+            $answer = "$answer".Trim()
+            if ($answer -eq '' -or $answer -match '^[Mm]') { $choice = 'M' }
+            elseif ($answer -match '^[Dd]') { $choice = 'D' }
+            else { Write-Host "  Enter M or D" -ForegroundColor Yellow }
+        }
+    }
+    $result.Choice = $choice
+
+    if ($choice -eq 'D') {
+        foreach ($p in $plan) {
+            Remove-Item -LiteralPath $p.File.FullName -Force -ErrorAction SilentlyContinue
+            $result.Deleted += $p.File.Name
+        }
+        Write-Host "Deleted $($plan.Count) unchecked track file(s)." -ForegroundColor Yellow
+        Write-Log "User chose to delete $($plan.Count) unchecked track file(s) from staging: $(($plan | ForEach-Object { $_.File.Name }) -join ', ')"
+        return $result
+    }
+
+    foreach ($p in $plan) {
+        try {
+            Save-FileDurably -Source $p.File.FullName -Destination $p.Dest
+            $result.Moved += $p.Dest
+        } catch {
+            Write-Host "  Could not move $($p.File.Name): $_" -ForegroundColor Red
+            Write-Log "Could not move unchecked $($p.File.Name): $_"
+        }
+    }
+    if ($result.Moved.Count -gt 0) {
+        Write-Host "Moved $($result.Moved.Count) file(s) to $destFolder" -ForegroundColor Green
+        Write-Host "  They end in .unchecked: rename one back to its audio extension to play it." -ForegroundColor Gray
+        Write-Host "  Re-run the same command with the disc in the drive to rip those tracks properly." -ForegroundColor Gray
+        Write-Log "Moved $($result.Moved.Count) unchecked track file(s) to ${destFolder}: $(($result.Moved | ForEach-Object { Split-Path -Leaf $_ }) -join ', ')"
+    }
+    return $result
 }
 
 # Move everything left in staging (cue, log, cover, tracks not yet moved) to the output,
@@ -3622,8 +3703,9 @@ function Start-CyanripWithErrorDetection {
     if ($stagingRoot) {
         if ($killedDueToErrors) { try { $proc.WaitForExit(10000) | Out-Null } catch {} }
         # Tracks that passed the check but were not saved during the run, then the cue,
-        # log and cover. A half-written track (watchdog kill, crash) is dropped so it never
-        # sits in the output looking like a track.
+        # log and cover. A track that fails the check (watchdog kill, crash) is offered to
+        # the user: move it to the album folder as .unchecked (default) or delete it.
+        $unchecked = @()
         foreach ($f in @(Get-ChildItem -LiteralPath $stagingRoot -Recurse -File -ErrorAction SilentlyContinue |
                 Where-Object { $_.Extension -in $script:AudioExtensions })) {
             if (-not (Test-Path -LiteralPath $f.FullName)) { continue }  # already saved with its track
@@ -3633,13 +3715,18 @@ function Start-CyanripWithErrorDetection {
                 try { [void](Move-StagedTrack -StagingRoot $stagingRoot -FinalRoot $WorkDir -TrackNum $n -DiscNum $DiscNum) }
                 catch { Write-Host "  Could not save $($f.Name): $_" -ForegroundColor Red; Write-Log "Save failed for $($f.Name): $_" }
             } elseif (-not $ok) {
-                Write-Log "Dropped unfinished file from staging: $($f.Name)"
-                Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
+                $unchecked += $f
             }
+        }
+        if ($unchecked.Count -gt 0) {
+            $r = Resolve-UncheckedStagedTracks -StagingRoot $stagingRoot -FinalRoot $WorkDir -Files $unchecked -NoPrompt:($script:IsProcessingQueue -or [Console]::IsInputRedirected)
+            if (-not $script:UncheckedStaged) { $script:UncheckedStaged = @{ Moved = @(); Deleted = @() } }
+            $script:UncheckedStaged.Moved += @($r.Moved)
+            $script:UncheckedStaged.Deleted += @($r.Deleted)
         }
         try {
             $moved = Move-AllStagedFiles -StagingRoot $stagingRoot -FinalRoot $WorkDir
-            if ($moved -gt 0) { Write-Log "Moved $moved remaining file(s) from staging to $WorkDir" }
+            if ($moved -gt 0) { Write-Log "Moved $moved remaining file(s) (cue, log, cover) from staging to $finalOutputDir" }
         } catch {
             Write-Host "  Could not move files from the staging folder ${stagingRoot}: $_" -ForegroundColor Red
             Write-Log "Staging sweep failed: $_"
@@ -4106,6 +4193,9 @@ if ($postRipValid.Count -eq 0) {
         "cyanrip exited with code $cyanripExitCode and produced no audio files. Check the cyanrip output above for errors."
     } else {
         "cyanrip exited with code 0 but produced no audio files in $finalOutputDir -- the rip silently failed. Check the cyanrip output above for errors."
+    }
+    if ($script:UncheckedStaged -and @($script:UncheckedStaged.Moved).Count -gt 0) {
+        $silentFailureMessage += " The $(@($script:UncheckedStaged.Moved).Count) track file(s) it had read are in $finalOutputDir, ending in .unchecked."
     }
     Write-Host "`nERROR: $silentFailureMessage" -ForegroundColor Red
     Write-Log "Silent cyanrip failure: $silentFailureMessage"

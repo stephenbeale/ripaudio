@@ -18,7 +18,7 @@ function Import-Functions([string]$Path, [string[]]$Names) {
     }
 }
 $rip = Join-Path $PSScriptRoot '..\rip-audio.ps1'
-Import-Functions $rip @('Get-RipStagingRoot', 'Get-AudioFileTrackNumber', 'Save-FileDurably', 'Move-StagedTrack', 'Move-AllStagedFiles', 'Get-InvalidTrackNote')
+Import-Functions $rip @('Get-RipStagingRoot', 'Get-AudioFileTrackNumber', 'Save-FileDurably', 'Move-StagedTrack', 'Move-AllStagedFiles', 'Get-InvalidTrackNote', 'Resolve-UncheckedStagedTracks')
 $script:AudioExtensions = @(".flac", ".mp3", ".opus", ".m4a", ".wav", ".aac")
 # Stand-in for the flac decoder check: a "good" track is any file over 100 bytes.
 function Test-TrackIntegrity { param([string]$FilePath) (Get-Item -LiteralPath $FilePath).Length -gt 100 }
@@ -106,9 +106,50 @@ try {
     $missing = @($ca.Keys + 'Artist' | Where-Object { $_ -notin $contParams })
     Assert-Equal 'every key is a continue-rip-audio.ps1 parameter' '' ($missing -join ',')
 
+
+    Write-Host "`nStopped rip: unchecked tracks are offered, not deleted (Drifters, 2026-12-08)" -ForegroundColor Cyan
+    function Write-Log { param($m) }
+    $st = Join-Path $tmp 'u-stage'; $out = Join-Path $tmp 'u-out'
+    function New-Stopped {
+        Remove-Item -LiteralPath $st, $out -Recurse -Force -ErrorAction SilentlyContinue
+        New-File (Join-Path $st 'The Collection\01 - Unknown track.flac') 50
+        New-File (Join-Path $st 'The Collection\02 - Unknown track.flac') 60
+        New-File (Join-Path $st 'The Collection\03 - Unknown track.flac') 0
+        return @(Get-ChildItem -LiteralPath $st -Recurse -File)
+    }
+    $files = New-Stopped
+    $r = Resolve-UncheckedStagedTracks -StagingRoot $st -FinalRoot $out -Files $files -Reader { param($p) '' } 6>$null
+    Assert-Equal 'Enter moves them' 'M' $r.Choice
+    Assert-Equal 'into the album folder, named .unchecked' '01 - Unknown track.flac.unchecked|02 - Unknown track.flac.unchecked' ((Get-ChildItem -LiteralPath (Join-Path $out 'The Collection') -File | Sort-Object Name | ForEach-Object Name) -join '|')
+    Assert-Equal 'empty file deleted, not moved' '03 - Unknown track.flac' ($r.Deleted -join '|')
+    Assert-Equal 'nothing left in staging' 0 @(Get-ChildItem -LiteralPath $st -Recurse -File).Count
+    Assert-Equal 'size kept' 50 (Get-Item -LiteralPath (Join-Path $out 'The Collection\01 - Unknown track.flac.unchecked')).Length
+
+    $files = New-Stopped
+    $r = Resolve-UncheckedStagedTracks -StagingRoot $st -FinalRoot $out -Files $files -Reader { param($p) 'd' } 6>$null
+    Assert-Equal 'D deletes them' 'D' $r.Choice
+    Assert-Equal 'nothing moved' 0 @($r.Moved).Count
+    Assert-Equal 'staging emptied' 0 @(Get-ChildItem -LiteralPath $st -Recurse -File).Count
+
+    $files = New-Stopped
+    $script:asked = 0
+    $r = Resolve-UncheckedStagedTracks -StagingRoot $st -FinalRoot $out -Files $files -NoPrompt -Reader { param($p) $script:asked++; 'd' } 6>$null
+    Assert-Equal 'no prompt (queue, redirected input): moved without asking' 'M|0' "$($r.Choice)|$script:asked"
+
+    $files = New-Stopped
+    $script:answers = [System.Collections.Queue]::new(@('x', $null))
+    $r = Resolve-UncheckedStagedTracks -StagingRoot $st -FinalRoot $out -Files $files -Reader { param($p) $script:answers.Dequeue() } 6>$null
+    Assert-Equal 'bad answer asks again; end of input moves' 'M' $r.Choice
+
+    Write-Host "`nA good copy replaces the .unchecked one" -ForegroundColor Cyan
+    New-File (Join-Path $st 'The Collection\01 - Unknown track.flac') 500
+    [void](Move-StagedTrack -StagingRoot $st -FinalRoot $out -TrackNum 1)
+    Assert-Equal 'good track saved' 500 (Get-Item -LiteralPath (Join-Path $out 'The Collection\01 - Unknown track.flac')).Length
+    Assert-Equal '.unchecked twin removed' $false (Test-Path -LiteralPath (Join-Path $out 'The Collection\01 - Unknown track.flac.unchecked'))
+    Assert-Equal 'other .unchecked kept' $true (Test-Path -LiteralPath (Join-Path $out 'The Collection\02 - Unknown track.flac.unchecked'))
     Write-Host "`ncontinue-rip-audio.ps1 has the same staging helpers" -ForegroundColor Cyan
     $ripAst = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $rip), [ref]$null, [ref]$null)
-    foreach ($name in 'Get-RipStagingRoot', 'Get-AudioFileTrackNumber', 'Save-FileDurably', 'Move-StagedTrack', 'Move-AllStagedFiles') {
+    foreach ($name in 'Get-RipStagingRoot', 'Get-AudioFileTrackNumber', 'Save-FileDurably', 'Move-StagedTrack', 'Move-AllStagedFiles', 'Resolve-UncheckedStagedTracks') {
         $r = $ripAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true) | Select-Object -First 1
         $c = $contAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true) | Select-Object -First 1
         Assert-Equal "$name identical" $true ($c -and ($r.Extent.Text -replace '\r', '') -ceq ($c.Extent.Text -replace '\r', ''))
