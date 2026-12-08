@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here.
 
+## 2026-12-08 - Look-Alike Releases Shown Once, Punctuation Made Plain
+
+### Changed
+- MusicBrainz releases with the same artist, the same tracks on this disc and the same title once punctuation is plain are one row in the release picker, with the countries joined (`GB, XE`) and the earliest year. When that leaves one row there is no question. Trigger: Rod Stewart "Still the Same... Great Rock Classics of Our Time" was offered twice, GB with `...` and XE with the ellipsis character. The release already written in plain punctuation is used, and cyanrip gets that release's own number (`-R`), not the row number. Releases whose track names are not known are never merged.
+- The album name is stored in plain punctuation: the ellipsis character becomes `...`, curly quotes straight ones, en/em dashes hyphens, non-breaking spaces spaces (`ConvertTo-PlainPunctuation`). New `Group-LookalikeReleases`; tests/Test-ReleaseLookalikes.ps1 19/19, Test-SmallLookupsFirst 31/31.
+
 ## 2026-12-08 - Release Picker as a Table
 
 ### Changed
