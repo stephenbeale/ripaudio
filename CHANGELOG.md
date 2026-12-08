@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented here.
 
+## 2026-12-07 - Small MusicBrainz Lookups First (and the Track-Length Search Joined to Them)
+
+### Fixed
+- **A disc MusicBrainz knew took four failed lookups before it was found.** Real case: Chris Rea, God's Great Banana Skin. Discovery started with cyanrip's own lookup, which asks for every release with its track listing. MusicBrainz refuses that large request first when it is busy (503), and the script repeated it four times, with 30 s of waiting, before trying the small disc ID lookup, which worked at once. Discovery now reads the disc with no network (`cyanrip -I -N`), asks the small questions first (disc ID, then barcode), and asks for track names only once the disc is identified. If the track names are refused, the album, artist, disc number and release ID are already known.
+- The drive listing made the same large request for every idle audio CD. It now makes one small request per disc, and the main lookup reuses the answer.
+- "Multiple releases found" during a rip with `-album` made one large request per release; it now makes one for all of them.
+- A disc found while MusicBrainz was busy now keeps its disc number ("Disc 2") and release ID, so the discs of a set no longer share a folder and track names can be looked up after the rip.
+
+### Changed
+- `Get-DiscIdentity` replaces `Get-DiscIdentityFallback`. A disc that is not in MusicBrainz is no longer reported as "busy" or asked for again.
+- The main disc ID lookup is tried 3 times in all (retries after 2 s and 4 s), and so is the track-length search.
+- The track-length search (2026-12-07 entry below) now reads the track positions from the same offline disc read, so it adds no second read of the disc. Order: disc ID, barcode, track lengths, then the album name prompt.
+- tests/Test-SmallLookupsFirst.ps1 (Windows PowerShell and pwsh).
+
 ## 2026-12-07 - Album Found by Its Track Lengths When the Disc ID Is Unknown
 
 ### Added
@@ -11,7 +25,7 @@ All notable changes to this project are documented here.
 - tests/Test-AutoDrivePick.ps1 11/11 (Windows PowerShell and pwsh).
 
 ### Changed
-- **cyanrip's disc lookup is tried 3 times in all, not 4** (retries after 5 s and 10 s; the 15 s one is gone). On a busy MusicBrainz the fourth try never seemed to help, and the smaller lookups and the track-length search still follow. Waiting before them drops from 30 s to 15 s.
+- **cyanrip's disc lookup is tried 3 times in all, not 4** (retries after 5 s and 10 s; the 15 s one is gone). On a busy MusicBrainz the fourth try never seemed to help, and the smaller lookups and the track-length search still follow. Waiting before them drops from 30 s to 15 s. (Superseded the same day: discovery no longer uses cyanrip's lookup; see the entry above.)
 
 ## 2026-12-05 - End Screen: Waffley Removed From the Other-Tools List
 
