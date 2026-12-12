@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here.
 
+## 2026-12-12 - `-Mp3` Shortcut
+
+### Added
+- `.\rip-audio.ps1 -Mp3` rips to MP3, the same as `-format mp3` (`-mp3` failed with "A parameter cannot be found that matches parameter name 'mp3'"). With `-format` as well, mp3 is added to that list: `-format flac -Mp3` rips FLAC and MP3; mp3 is never listed twice. New `Resolve-OutputFormat`; tests/Test-Mp3Switch.ps1 8/8 (Windows PowerShell and pwsh). Not run on a real CD.
+
 ## 2026-12-08 - "Open the Folder" Option When the Album Folder Already Exists
 
 ### Added

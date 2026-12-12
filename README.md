@@ -87,6 +87,7 @@ Install-Module RipAudio
 | `-Drive` | No | auto-detect | CD drive letter (auto-detected if only one optical drive present) |
 | `-OutputDrive` | No | prompted | Output drive letter. If omitted, you're prompted interactively (Enter accepts the system drive default); skipped in `-Queue`/`-ProcessQueue`, which keep the silent system-drive default. The chosen drive is validated as ready before ripping starts. |
 | `-format` | No | flac | Output format(s), comma-separated (flac, mp3, opus, aac, wav, alac) |
+| `-Mp3` | No | - | Shortcut for `-format mp3`; with `-format`, adds mp3 to that list (`-format flac -Mp3` = FLAC and MP3) |
 | `-Quality` | No | 0 | Bitrate in kbps for lossy formats (32-320, e.g. 320 for mp3) |
 | `-RequireMusicBrainz` | No | - | Stop if disc not found in MusicBrainz (no fallback to generic names) |
 | `-Queue` | No | - | Add album to rip queue instead of ripping immediately |
@@ -130,6 +131,11 @@ Install-Module RipAudio
 **Rip compilation/various artists (no artist folder):**
 ```powershell
 .\rip-audio.ps1 -album "Now That's What I Call Music 100"
+```
+
+**Rip to MP3, shortest form (album and artist looked up from the disc):**
+```powershell
+.\rip-audio.ps1 -Mp3
 ```
 
 **Rip to MP3 at 320kbps:**
