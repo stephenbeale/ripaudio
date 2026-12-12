@@ -14,6 +14,11 @@ param(
     [Parameter()]
     [string]$format = "flac",
 
+    # Shortcut for -format mp3. With -format too, mp3 is added to that list
+    # (-format flac -Mp3 rips FLAC and MP3).
+    [Parameter()]
+    [switch]$Mp3,
+
     [Parameter()]
     [switch]$RequireMusicBrainz,
 
@@ -2110,6 +2115,17 @@ while (-not $outputDriveCheck.Ready) {
 }
 $OutputDrive = $outputDriveLetter
 Write-Host "Output drive: $outputDriveLetter - ready" -ForegroundColor Green
+
+# -Mp3 is a shortcut for -format mp3; with an explicit -format, mp3 is added to that list.
+function Resolve-OutputFormat {
+    param([string]$Format = "flac", [switch]$Mp3, [switch]$FormatGiven)
+    if (-not $Mp3) { return $Format }
+    if (-not $FormatGiven) { return "mp3" }
+    $list = @($Format -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($list -contains 'mp3') { return ($list -join ',') }
+    return (@($list) + 'mp3') -join ','
+}
+$format = Resolve-OutputFormat -Format $format -Mp3:$Mp3 -FormatGiven:$PSBoundParameters.ContainsKey('format')
 
 # Validate format parameter (supports comma-separated for multiple formats, e.g. "flac,mp3")
 $validFormats = @("flac", "mp3", "opus", "aac", "wav", "alac")
