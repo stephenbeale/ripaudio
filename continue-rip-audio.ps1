@@ -474,13 +474,16 @@ function Show-CoffeeBadge {
     }
     foreach ($p in @(
         @("ripdisc", "Rip DVDs and Blu-rays to MP4, titles looked up", "https://github.com/stephenbeale/ripdisc"),
-        @("Flyweight", "Cut, annotate and export YouTube videos", "https://github.com/stephenbeale/flyweight")
+        @("Flyweight", "Cut, annotate and export videos,|ideal for YouTube, Shorts, TikTok", "https://github.com/stephenbeale/flyweight")
     )) {
         $ic = $icons[$p[0]]
         & $row $ic[0] 'DarkGreen' $p[0] 'Green'
-        & $row $ic[1] 'DarkGreen' $p[1] 'Gray'
-        & $row $ic[2] 'DarkGreen' (">> " + $p[2]) 'Cyan'
-        & $row $ic[3] 'DarkGreen' "" 'Gray'
+        # a "|" in the one-liner splits it over two rows; the link then moves down one
+        $d = @($p[1] -split '\|')
+        $url = ">> " + $p[2]
+        & $row $ic[1] 'DarkGreen' $d[0] 'Gray'
+        if ($d.Count -gt 1) { & $row $ic[2] 'DarkGreen' $d[1] 'Gray'; & $row $ic[3] 'DarkGreen' $url 'Cyan' }
+        else { & $row $ic[2] 'DarkGreen' $url 'Cyan'; & $row $ic[3] 'DarkGreen' "" 'Gray' }
         & $blank
     }
     # --- coffee (bottom, short) ---
