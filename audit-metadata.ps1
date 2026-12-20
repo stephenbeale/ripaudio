@@ -81,6 +81,32 @@ function Write-Log {
     }
 }
 
+# Wraps text in an OSC 8 terminal hyperlink when the host understands one. Windows
+# Terminal and the VS Code terminal both do; the legacy conhost window would show the
+# escape sequence as visible garbage, so this is opt-in rather than assumed.
+function Format-TerminalLink {
+    param([string]$Uri, [string]$Text)
+
+    $supportsLinks = $env:WT_SESSION -or $env:TERM_PROGRAM -eq 'vscode'
+    if (-not $supportsLinks) { return $Text }
+
+    # PS 5.1 has no "`e" escape, so build ESC by code point.
+    $esc = [char]27
+    return "$esc]8;;$Uri$esc\$Text$esc]8;;$esc\"
+}
+
+# Pre-written "tell a friend" email for the end screen. A mailto: link opens a new
+# message in the user's default email app with the subject and body filled in; they
+# only add the friend's address (and their name after "All the best,").
+function Get-ShareEmailUri {
+    $subject = "Free audio CD ripping tool for my music library that I've been using"
+    $body = ("Hey, I've been using a free tool called ripaudio to rip my music CDs to FLAC or MP3 - " +
+             "it looks up the track names and cover art, and has made things much less manual and faster. " +
+             "You might like to try it out here (the page explains how to set it up): " +
+             "https://github.com/stephenbeale/ripaudio`r`n`r`nAll the best,`r`n")
+    return "mailto:?subject=$([uri]::EscapeDataString($subject))&body=$([uri]::EscapeDataString($body))"
+}
+
 function Show-CoffeeBadge {
     # End-of-run promo box. Every section has the same shape: a 4-line ASCII icon in a
     # fixed-width left column, up to 4 lines of text on the right, a blank row between sections.
@@ -142,6 +168,27 @@ function Show-CoffeeBadge {
         else { & $row $ic[2] 'DarkGreen' $url 'Cyan'; & $row $ic[3] 'DarkGreen' "" 'Gray' }
         & $blank
     }
+    # --- share with a friend ---
+    # The mailto: link is far wider than the box, so it is shown as a short clickable
+    # label (OSC 8) where the terminal supports one; elsewhere the repo URL is shown to pass on.
+    $mail = @(".------.", "|\    /|", "| '--' |", "'------'")
+    & $row $mail[0] 'DarkMagenta' "Know someone with a shelf of CDs?" 'White'
+    & $row $mail[1] 'DarkMagenta' "Share ripaudio with a friend - the email is ready:" 'Gray'
+    $linkText = ">> Email a friend about ripaudio"
+    $link = Format-TerminalLink -Uri (Get-ShareEmailUri) -Text $linkText
+    if ($link -ne $linkText) {
+        # Pad on the visible text only: the escape codes take no columns on screen.
+        Write-Host "  $vt " -NoNewline -ForegroundColor DarkGray
+        Write-Host $mail[2].PadRight($iw + 2) -NoNewline -ForegroundColor DarkMagenta
+        Write-Host $link -NoNewline -ForegroundColor Cyan
+        Write-Host (" " * ($tw - $linkText.Length)) -NoNewline
+        Write-Host "$vt" -ForegroundColor DarkGray
+        & $row $mail[3] 'DarkMagenta' "^^^ Ctrl+click to open it in your email app ^^^" 'Cyan'
+    } else {
+        & $row $mail[2] 'DarkMagenta' ">> https://github.com/stephenbeale/ripaudio" 'Cyan'
+        & $row $mail[3] 'DarkMagenta' "(send them this link)" 'Gray'
+    }
+    & $blank
     # --- coffee (bottom, short) ---
     & $row $cup[0] 'DarkYellow' "" 'White'
     & $row $cup[1] 'DarkYellow' "Enjoyed this? A coffee keeps the tools coming!" 'White'

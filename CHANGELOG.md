@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here.
 
+## 2026-12-20 - End Screen: Share With a Friend
+
+### Added
+- The end screen (`Show-CoffeeBadge` in rip-audio, continue-rip-audio, search-metadata, audit-metadata and undo-metadata) has a "Share ripaudio with a friend" section just before the last coffee box, matching ripdisc's (ripdisc PR #230). In Windows Terminal or the VS Code terminal, ">> Email a friend about ripaudio" is a Ctrl+clickable link to a `mailto:` that opens a new message in the default email app with the subject "Free audio CD ripping tool for my music library that I've been using" and a body pointing at https://github.com/stephenbeale/ripaudio, ending "All the best,". No recipient: the user adds the friend's address. In a console without hyperlinks the repo URL is shown instead. New `Format-TerminalLink` (OSC 8 only where the terminal supports it, same as ripdisc's) and `Get-ShareEmailUri`.
+- New `tests/Test-ShareEmailLink.ps1` (65/65 in pwsh 7.4.6 on Linux): in all five scripts the link decodes to the agreed subject and body, every end-screen row stays 72 columns with and without hyperlinks, and the section sits before the last coffee.
+
+**Testing status:** rendered in pwsh on Linux only; all scripts parse. **Not seen on Windows: Ctrl+click opening the mail app is unconfirmed.**
+
 ## 2026-12-16 - End Screen: Flyweight Wording
 
 ### Changed
