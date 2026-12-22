@@ -51,8 +51,66 @@ param(
     # are ever considered.
     [Parameter()]
     [ValidateRange(1, 99)]
-    [int]$DiscNum = 0
+    [int]$DiscNum = 0,
+
+    # No questions: every prompt gets a safe answer (see Get-UnattendedAnswer) and the
+    # answer is printed. For front ends such as RipDisc's Windows app, which run this
+    # script with its output in their own window and cannot answer prompts. A question
+    # with no safe answer (album name needed, drive not ready) stops the rip instead.
+    [Parameter()]
+    [switch]$Unattended,
+
+    # Skip step 3: no cover art download or embedding (cyanrip may still save the cover
+    # it gets from MusicBrainz). For people who manage artwork in their music player.
+    [Parameter()]
+    [switch]$NoCoverArt
 )
+
+# The safe answer to a prompt in -Unattended mode: never overwrite, never guess a name.
+# Returns @{ Answer = '...' } or @{ Stop = 'why' }. Kept a pure function so tests can call it.
+function Get-UnattendedAnswer {
+    param([string]$Prompt)
+    $p = "$Prompt"
+    switch -Regex ($p) {
+        '^Enter release number'            { return @{ Answer = '1' } }                     # best MusicBrainz match
+        'Continue without metadata'        { return @{ Answer = 'y' } }                     # names fixed afterwards
+        '^\s*Choice \(R/s\)'               { return @{ Answer = 's' } }                     # data error: skip, keep going
+        '^Choice \(R/q\)'                  { return @{ Answer = 'q' } }                     # -RequireMusicBrainz and no MusicBrainz
+        '^Continue anyway\? \(y/N\)'        { return @{ Answer = 'y' } }                     # long path warning
+        '^Press Enter to continue'         { return @{ Answer = '' } }
+        '^Artist name'                     { return @{ Answer = '' } }
+        'version suffix'                   { return @{ Answer = '' } }
+        '^Output drive \(Enter'             { return @{ Answer = '' } }                      # the default
+        '^Rip from .+ anyway'              { return @{ Answer = 'n' } }
+        '^Insert disc for'                 { return @{ Answer = 'Q' } }
+        '^Enter (\d+(, \d+)*),? or (\d+)$' {
+            # "Folder already exists" menus: the last real option is Abort (never overwrite)
+            $numbers = @([regex]::Matches($p, '\d+') | ForEach-Object { [int]$_.Value })
+            return @{ Answer = "$($numbers[-1] - 1)" }
+        }
+        '^Album name'                      { return @{ Stop = 'No album name was found for this CD. Rip it with rip-audio.ps1 in PowerShell to type the name.' } }
+        'different output drive'           { return @{ Stop = 'The output drive is not ready.' } }
+        '^Select drive'                    { return @{ Stop = 'No drive was given (-Drive).' } }
+        'Clean the disc'                   { return @{ Stop = 'The disc has read errors that need cleaning.' } }
+        default                            { return @{ Answer = '' } }                      # Enter = the prompt's own default
+    }
+}
+
+if ($Unattended) {
+    # Functions win over cmdlets, so every Read-Host below (and in the prompt helpers'
+    # default readers) comes here instead of waiting for a keyboard nobody is at
+    function Read-Host {
+        param([Parameter(Position = 0)][object]$Prompt, [switch]$AsSecureString)
+        $result = Get-UnattendedAnswer -Prompt "$Prompt"
+        if ($result.Stop) {
+            Write-Host "$Prompt" -ForegroundColor White
+            Write-Host "STOPPED (no questions mode): $($result.Stop)" -ForegroundColor Red
+            exit 3
+        }
+        Write-Host "$Prompt`: $($result.Answer)   (answered automatically)" -ForegroundColor DarkGray
+        return $result.Answer
+    }
+}
 
 # Ensure cyanrip/metaflac output is decoded as UTF-8 (PS5.1 defaults to system locale)
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -4448,237 +4506,244 @@ Write-Timestamp "Step 3 started"
 
 $script:CoverArtDownloaded = $false
 
-# Check if cover art already exists (cyanrip may have downloaded it)
-$existingArt = Get-ChildItem -LiteralPath $finalOutputDir -File -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -in @("Front", "Cover", "Folder") }
-if ($existingArt -and $existingArt.Count -gt 0) {
-    Write-Host "  Cover art already exists: $($existingArt[0].Name)" -ForegroundColor Green
-    Write-Log "Cover art already exists: $($existingArt[0].Name)"
-    $script:CoverArtDownloaded = $true
-    $script:CoverArtSource = "cyanrip"
+if ($NoCoverArt) {
+    # -NoCoverArt: no download and no embedding by this script (cyanrip may still save its own)
+    Write-Host "  Cover art skipped (-NoCoverArt)" -ForegroundColor Yellow
+    Write-Log "Cover art skipped: -NoCoverArt"
+    $script:CoverArtSource = "skipped"
 } else {
-    # Try to get release ID from cue file for Cover Art Archive lookup
-    $releaseId = $null
-    $cueFile = Get-ChildItem -LiteralPath $finalOutputDir -Filter "*.cue" -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($cueFile) {
-        $cueContent = Get-Content -LiteralPath $cueFile.FullName -Raw -ErrorAction SilentlyContinue
-        if ($cueContent -match 'REM RELEASE_ID "([^"]+)"') {
-            $releaseId = $Matches[1]
-            Write-Host "  Found Release ID: $releaseId" -ForegroundColor Gray
-        }
-    }
-    # A rip that ran without MusicBrainz (-N) writes no RELEASE_ID into the cue, but the
-    # release is usually known from the disc lookup or .discid (2026-11-24: Neil Diamond
-    # Disc 2 got another album's iTunes cover although its release had archive art).
-    if (-not $releaseId -and $script:KnownReleaseId) {
-        $releaseId = $script:KnownReleaseId
-        Write-Host "  Release ID from the disc lookup: $releaseId" -ForegroundColor Gray
-    }
-    # Searches use the album name without this script's " Disc N" folder suffix
-    $artSearchAlbum = Get-ArtSearchAlbum -Album $album
-
-    $artDownloaded = $false
-
-    # Try Cover Art Archive first (if we have a release ID)
-    if ($releaseId) {
-        Write-Host "  Trying Cover Art Archive..." -ForegroundColor Gray
-        try {
-            $caaHeaders = @{ "User-Agent" = "RipAudio/1.0 (https://github.com/stephenbeale/ripaudio)" }
-            $caaUrl = "https://coverartarchive.org/release/$releaseId"
-            $caaResponse = Invoke-RestMethod -Uri $caaUrl -Headers $caaHeaders -TimeoutSec 10
-
-            if ($caaResponse.images -and $caaResponse.images.Count -gt 0) {
-                # Find front cover
-                $frontCover = $caaResponse.images | Where-Object { $_.front -eq $true } | Select-Object -First 1
-                if (-not $frontCover) {
-                    $frontCover = $caaResponse.images[0]
-                }
-
-                $imageUrl = $frontCover.image
-                $extension = if ($imageUrl -match '\.(\w+)$') { $Matches[1] } else { "jpg" }
-                $outputFile = Join-Path $finalOutputDir "Front.$extension"
-
-                Write-Host "  Downloading from Cover Art Archive..." -ForegroundColor Gray
-                Invoke-WebRequest -Uri $imageUrl -OutFile $outputFile -Headers $caaHeaders -TimeoutSec 30
-                Write-Host "  Downloaded: Front.$extension" -ForegroundColor Green
-                Write-Log "Downloaded cover art from Cover Art Archive: Front.$extension"
-                $artDownloaded = $true
-                $script:CoverArtDownloaded = $true
-                $script:CoverArtSource = "Cover Art Archive"
+    # Check if cover art already exists (cyanrip may have downloaded it)
+    $existingArt = Get-ChildItem -LiteralPath $finalOutputDir -File -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -in @("Front", "Cover", "Folder") }
+    if ($existingArt -and $existingArt.Count -gt 0) {
+        Write-Host "  Cover art already exists: $($existingArt[0].Name)" -ForegroundColor Green
+        Write-Log "Cover art already exists: $($existingArt[0].Name)"
+        $script:CoverArtDownloaded = $true
+        $script:CoverArtSource = "cyanrip"
+    } else {
+        # Try to get release ID from cue file for Cover Art Archive lookup
+        $releaseId = $null
+        $cueFile = Get-ChildItem -LiteralPath $finalOutputDir -Filter "*.cue" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cueFile) {
+            $cueContent = Get-Content -LiteralPath $cueFile.FullName -Raw -ErrorAction SilentlyContinue
+            if ($cueContent -match 'REM RELEASE_ID "([^"]+)"') {
+                $releaseId = $Matches[1]
+                Write-Host "  Found Release ID: $releaseId" -ForegroundColor Gray
             }
-        } catch {
-            Write-Host "  Cover Art Archive: not available" -ForegroundColor Yellow
-            Write-Log "Cover Art Archive lookup failed: $_"
         }
-    }
+        # A rip that ran without MusicBrainz (-N) writes no RELEASE_ID into the cue, but the
+        # release is usually known from the disc lookup or .discid (2026-11-24: Neil Diamond
+        # Disc 2 got another album's iTunes cover although its release had archive art).
+        if (-not $releaseId -and $script:KnownReleaseId) {
+            $releaseId = $script:KnownReleaseId
+            Write-Host "  Release ID from the disc lookup: $releaseId" -ForegroundColor Gray
+        }
+        # Searches use the album name without this script's " Disc N" folder suffix
+        $artSearchAlbum = Get-ArtSearchAlbum -Album $album
 
-    # Fallback 1: Search MusicBrainz by artist+album, then use Cover Art Archive
-    if (-not $artDownloaded) {
-        Write-Host "  Searching MusicBrainz for release..." -ForegroundColor Gray
-        try {
-            $mbSearchHeaders = @{
-                "User-Agent" = "RipAudio/1.0 (https://github.com/stephenbeale/ripaudio)"
-                "Accept" = "application/json"
-            }
-            $mbQuery = if ($artist) { "release:`"$artSearchAlbum`" AND artist:`"$artist`"" } else { "release:`"$artSearchAlbum`"" }
-            $mbEncodedQuery = [System.Web.HttpUtility]::UrlEncode($mbQuery)
-            $mbSearchUrl = "https://musicbrainz.org/ws/2/release?query=$mbEncodedQuery&limit=1&fmt=json"
-            $mbSearchResponse = Invoke-MusicBrainzRequest -Uri $mbSearchUrl
+        $artDownloaded = $false
 
-            if ($mbSearchResponse.releases -and $mbSearchResponse.releases.Count -gt 0) {
-                $mbReleaseId = $mbSearchResponse.releases[0].id
-                Write-Host "  Found MusicBrainz release: $mbReleaseId" -ForegroundColor Gray
+        # Try Cover Art Archive first (if we have a release ID)
+        if ($releaseId) {
+            Write-Host "  Trying Cover Art Archive..." -ForegroundColor Gray
+            try {
+                $caaHeaders = @{ "User-Agent" = "RipAudio/1.0 (https://github.com/stephenbeale/ripaudio)" }
+                $caaUrl = "https://coverartarchive.org/release/$releaseId"
+                $caaResponse = Invoke-RestMethod -Uri $caaUrl -Headers $caaHeaders -TimeoutSec 10
 
-                Start-Sleep -Milliseconds 1100  # MusicBrainz rate limit
-
-                $caaSearchUrl = "https://coverartarchive.org/release/$mbReleaseId"
-                $caaSearchResponse = Invoke-RestMethod -Uri $caaSearchUrl -Headers $mbSearchHeaders -TimeoutSec 10
-
-                if ($caaSearchResponse.images -and $caaSearchResponse.images.Count -gt 0) {
-                    $frontCover = $caaSearchResponse.images | Where-Object { $_.front -eq $true } | Select-Object -First 1
-                    if (-not $frontCover) { $frontCover = $caaSearchResponse.images[0] }
+                if ($caaResponse.images -and $caaResponse.images.Count -gt 0) {
+                    # Find front cover
+                    $frontCover = $caaResponse.images | Where-Object { $_.front -eq $true } | Select-Object -First 1
+                    if (-not $frontCover) {
+                        $frontCover = $caaResponse.images[0]
+                    }
 
                     $imageUrl = $frontCover.image
                     $extension = if ($imageUrl -match '\.(\w+)$') { $Matches[1] } else { "jpg" }
                     $outputFile = Join-Path $finalOutputDir "Front.$extension"
 
-                    Invoke-WebRequest -Uri $imageUrl -OutFile $outputFile -Headers $mbSearchHeaders -TimeoutSec 30
-                    if ((Test-Path -LiteralPath $outputFile) -and (Get-Item -LiteralPath $outputFile).Length -gt 1000) {
-                        Write-Host "  Downloaded: Front.$extension (from MusicBrainz/CAA search)" -ForegroundColor Green
-                        Write-Log "Downloaded cover art from MusicBrainz/CAA search: Front.$extension"
-                        $artDownloaded = $true
-                        $script:CoverArtDownloaded = $true
-                        $script:CoverArtSource = "MusicBrainz/CAA"
-                    } else {
-                        Remove-Item -LiteralPath $outputFile -ErrorAction SilentlyContinue
+                    Write-Host "  Downloading from Cover Art Archive..." -ForegroundColor Gray
+                    Invoke-WebRequest -Uri $imageUrl -OutFile $outputFile -Headers $caaHeaders -TimeoutSec 30
+                    Write-Host "  Downloaded: Front.$extension" -ForegroundColor Green
+                    Write-Log "Downloaded cover art from Cover Art Archive: Front.$extension"
+                    $artDownloaded = $true
+                    $script:CoverArtDownloaded = $true
+                    $script:CoverArtSource = "Cover Art Archive"
+                }
+            } catch {
+                Write-Host "  Cover Art Archive: not available" -ForegroundColor Yellow
+                Write-Log "Cover Art Archive lookup failed: $_"
+            }
+        }
+
+        # Fallback 1: Search MusicBrainz by artist+album, then use Cover Art Archive
+        if (-not $artDownloaded) {
+            Write-Host "  Searching MusicBrainz for release..." -ForegroundColor Gray
+            try {
+                $mbSearchHeaders = @{
+                    "User-Agent" = "RipAudio/1.0 (https://github.com/stephenbeale/ripaudio)"
+                    "Accept" = "application/json"
+                }
+                $mbQuery = if ($artist) { "release:`"$artSearchAlbum`" AND artist:`"$artist`"" } else { "release:`"$artSearchAlbum`"" }
+                $mbEncodedQuery = [System.Web.HttpUtility]::UrlEncode($mbQuery)
+                $mbSearchUrl = "https://musicbrainz.org/ws/2/release?query=$mbEncodedQuery&limit=1&fmt=json"
+                $mbSearchResponse = Invoke-MusicBrainzRequest -Uri $mbSearchUrl
+
+                if ($mbSearchResponse.releases -and $mbSearchResponse.releases.Count -gt 0) {
+                    $mbReleaseId = $mbSearchResponse.releases[0].id
+                    Write-Host "  Found MusicBrainz release: $mbReleaseId" -ForegroundColor Gray
+
+                    Start-Sleep -Milliseconds 1100  # MusicBrainz rate limit
+
+                    $caaSearchUrl = "https://coverartarchive.org/release/$mbReleaseId"
+                    $caaSearchResponse = Invoke-RestMethod -Uri $caaSearchUrl -Headers $mbSearchHeaders -TimeoutSec 10
+
+                    if ($caaSearchResponse.images -and $caaSearchResponse.images.Count -gt 0) {
+                        $frontCover = $caaSearchResponse.images | Where-Object { $_.front -eq $true } | Select-Object -First 1
+                        if (-not $frontCover) { $frontCover = $caaSearchResponse.images[0] }
+
+                        $imageUrl = $frontCover.image
+                        $extension = if ($imageUrl -match '\.(\w+)$') { $Matches[1] } else { "jpg" }
+                        $outputFile = Join-Path $finalOutputDir "Front.$extension"
+
+                        Invoke-WebRequest -Uri $imageUrl -OutFile $outputFile -Headers $mbSearchHeaders -TimeoutSec 30
+                        if ((Test-Path -LiteralPath $outputFile) -and (Get-Item -LiteralPath $outputFile).Length -gt 1000) {
+                            Write-Host "  Downloaded: Front.$extension (from MusicBrainz/CAA search)" -ForegroundColor Green
+                            Write-Log "Downloaded cover art from MusicBrainz/CAA search: Front.$extension"
+                            $artDownloaded = $true
+                            $script:CoverArtDownloaded = $true
+                            $script:CoverArtSource = "MusicBrainz/CAA"
+                        } else {
+                            Remove-Item -LiteralPath $outputFile -ErrorAction SilentlyContinue
+                        }
                     }
                 }
+            } catch {
+                Write-Host "  MusicBrainz/CAA search: not available" -ForegroundColor Yellow
+                Write-Log "MusicBrainz/CAA search failed: $_"
             }
-        } catch {
-            Write-Host "  MusicBrainz/CAA search: not available" -ForegroundColor Yellow
-            Write-Log "MusicBrainz/CAA search failed: $_"
         }
-    }
 
-    # Fallback 2: iTunes Search API (free, no auth, high-quality artwork)
-    if (-not $artDownloaded) {
-        Write-Host "  Trying iTunes Search API..." -ForegroundColor Gray
-        try {
-            $itunesQuery = if ($artist) { "$artist $artSearchAlbum" } else { $artSearchAlbum }
-            $itunesEncoded = [System.Web.HttpUtility]::UrlEncode($itunesQuery)
-            $itunesUrl = "https://itunes.apple.com/search?term=$itunesEncoded&media=music&entity=album&limit=10"
-            $itunesResponse = Invoke-RestMethod -Uri $itunesUrl -TimeoutSec 10
+        # Fallback 2: iTunes Search API (free, no auth, high-quality artwork)
+        if (-not $artDownloaded) {
+            Write-Host "  Trying iTunes Search API..." -ForegroundColor Gray
+            try {
+                $itunesQuery = if ($artist) { "$artist $artSearchAlbum" } else { $artSearchAlbum }
+                $itunesEncoded = [System.Web.HttpUtility]::UrlEncode($itunesQuery)
+                $itunesUrl = "https://itunes.apple.com/search?term=$itunesEncoded&media=music&entity=album&limit=10"
+                $itunesResponse = Invoke-RestMethod -Uri $itunesUrl -TimeoutSec 10
 
-            if ($itunesResponse.results -and $itunesResponse.results.Count -gt 0) {
-                # First hit whose album name matches, never just the first hit (that was
-                # "Acoustic Christmas" for The Essential Neil Diamond)
-                $itunesHit = @($itunesResponse.results) | Where-Object { Test-AlbumTitleMatch -Found $_.collectionName -Wanted $artSearchAlbum } | Select-Object -First 1
-                if (-not $itunesHit) { Write-Log "iTunes: no album named like '$artSearchAlbum' in $(@($itunesResponse.results).Count) result(s)" }
-                $artworkUrl = if ($itunesHit) { $itunesHit.artworkUrl100 } else { $null }
-                if ($artworkUrl) {
-                    # Replace 100x100 with 600x600 for higher resolution
-                    $artworkUrl = $artworkUrl -replace '100x100bb', '600x600bb'
+                if ($itunesResponse.results -and $itunesResponse.results.Count -gt 0) {
+                    # First hit whose album name matches, never just the first hit (that was
+                    # "Acoustic Christmas" for The Essential Neil Diamond)
+                    $itunesHit = @($itunesResponse.results) | Where-Object { Test-AlbumTitleMatch -Found $_.collectionName -Wanted $artSearchAlbum } | Select-Object -First 1
+                    if (-not $itunesHit) { Write-Log "iTunes: no album named like '$artSearchAlbum' in $(@($itunesResponse.results).Count) result(s)" }
+                    $artworkUrl = if ($itunesHit) { $itunesHit.artworkUrl100 } else { $null }
+                    if ($artworkUrl) {
+                        # Replace 100x100 with 600x600 for higher resolution
+                        $artworkUrl = $artworkUrl -replace '100x100bb', '600x600bb'
 
-                    $outputFile = Join-Path $finalOutputDir "Front.jpg"
-                    Invoke-WebRequest -Uri $artworkUrl -OutFile $outputFile -TimeoutSec 30
+                        $outputFile = Join-Path $finalOutputDir "Front.jpg"
+                        Invoke-WebRequest -Uri $artworkUrl -OutFile $outputFile -TimeoutSec 30
 
-                    if ((Test-Path -LiteralPath $outputFile) -and (Get-Item -LiteralPath $outputFile).Length -gt 1000) {
-                        Write-Host "  Downloaded: Front.jpg (from iTunes)" -ForegroundColor Green
-                        Write-Log "Downloaded cover art from iTunes: Front.jpg"
-                        $artDownloaded = $true
-                        $script:CoverArtDownloaded = $true
-                        $script:CoverArtSource = "iTunes"
-                    } else {
-                        Remove-Item -LiteralPath $outputFile -ErrorAction SilentlyContinue
+                        if ((Test-Path -LiteralPath $outputFile) -and (Get-Item -LiteralPath $outputFile).Length -gt 1000) {
+                            Write-Host "  Downloaded: Front.jpg (from iTunes)" -ForegroundColor Green
+                            Write-Log "Downloaded cover art from iTunes: Front.jpg"
+                            $artDownloaded = $true
+                            $script:CoverArtDownloaded = $true
+                            $script:CoverArtSource = "iTunes"
+                        } else {
+                            Remove-Item -LiteralPath $outputFile -ErrorAction SilentlyContinue
+                        }
                     }
                 }
+            } catch {
+                Write-Host "  iTunes Search: not available" -ForegroundColor Yellow
+                Write-Log "iTunes Search failed: $_"
             }
-        } catch {
-            Write-Host "  iTunes Search: not available" -ForegroundColor Yellow
-            Write-Log "iTunes Search failed: $_"
         }
-    }
 
-    # Fallback 3: Deezer API (free, no auth, up to 1000x1000 artwork)
-    if (-not $artDownloaded) {
-        Write-Host "  Trying Deezer API..." -ForegroundColor Gray
-        try {
-            $deezerQuery = if ($artist) { "$artist $artSearchAlbum" } else { $artSearchAlbum }
-            $deezerEncoded = [System.Web.HttpUtility]::UrlEncode($deezerQuery)
-            $deezerUrl = "https://api.deezer.com/search/album?q=$deezerEncoded"
-            $deezerResponse = Invoke-RestMethod -Uri $deezerUrl -TimeoutSec 10
+        # Fallback 3: Deezer API (free, no auth, up to 1000x1000 artwork)
+        if (-not $artDownloaded) {
+            Write-Host "  Trying Deezer API..." -ForegroundColor Gray
+            try {
+                $deezerQuery = if ($artist) { "$artist $artSearchAlbum" } else { $artSearchAlbum }
+                $deezerEncoded = [System.Web.HttpUtility]::UrlEncode($deezerQuery)
+                $deezerUrl = "https://api.deezer.com/search/album?q=$deezerEncoded"
+                $deezerResponse = Invoke-RestMethod -Uri $deezerUrl -TimeoutSec 10
 
-            if ($deezerResponse.data -and $deezerResponse.data.Count -gt 0) {
-                # Use cover_big (500x500) or cover_xl (1000x1000) for best quality
-                $deezerHit = @($deezerResponse.data) | Where-Object { Test-AlbumTitleMatch -Found $_.title -Wanted $artSearchAlbum } | Select-Object -First 1
-                if (-not $deezerHit) { Write-Log "Deezer: no album named like '$artSearchAlbum' in $(@($deezerResponse.data).Count) result(s)" }
-                $coverUrl = $null
-                if ($deezerHit) {
-                    $coverUrl = $deezerHit.cover_xl
-                    if (-not $coverUrl) { $coverUrl = $deezerHit.cover_big }
-                    if (-not $coverUrl) { $coverUrl = $deezerHit.cover_medium }
-                }
+                if ($deezerResponse.data -and $deezerResponse.data.Count -gt 0) {
+                    # Use cover_big (500x500) or cover_xl (1000x1000) for best quality
+                    $deezerHit = @($deezerResponse.data) | Where-Object { Test-AlbumTitleMatch -Found $_.title -Wanted $artSearchAlbum } | Select-Object -First 1
+                    if (-not $deezerHit) { Write-Log "Deezer: no album named like '$artSearchAlbum' in $(@($deezerResponse.data).Count) result(s)" }
+                    $coverUrl = $null
+                    if ($deezerHit) {
+                        $coverUrl = $deezerHit.cover_xl
+                        if (-not $coverUrl) { $coverUrl = $deezerHit.cover_big }
+                        if (-not $coverUrl) { $coverUrl = $deezerHit.cover_medium }
+                    }
 
-                if ($coverUrl) {
-                    $outputFile = Join-Path $finalOutputDir "Front.jpg"
-                    Invoke-WebRequest -Uri $coverUrl -OutFile $outputFile -TimeoutSec 30
+                    if ($coverUrl) {
+                        $outputFile = Join-Path $finalOutputDir "Front.jpg"
+                        Invoke-WebRequest -Uri $coverUrl -OutFile $outputFile -TimeoutSec 30
 
-                    if ((Test-Path -LiteralPath $outputFile) -and (Get-Item -LiteralPath $outputFile).Length -gt 1000) {
-                        Write-Host "  Downloaded: Front.jpg (from Deezer)" -ForegroundColor Green
-                        Write-Log "Downloaded cover art from Deezer: Front.jpg"
-                        $artDownloaded = $true
-                        $script:CoverArtDownloaded = $true
-                        $script:CoverArtSource = "Deezer"
-                    } else {
-                        Remove-Item -LiteralPath $outputFile -ErrorAction SilentlyContinue
+                        if ((Test-Path -LiteralPath $outputFile) -and (Get-Item -LiteralPath $outputFile).Length -gt 1000) {
+                            Write-Host "  Downloaded: Front.jpg (from Deezer)" -ForegroundColor Green
+                            Write-Log "Downloaded cover art from Deezer: Front.jpg"
+                            $artDownloaded = $true
+                            $script:CoverArtDownloaded = $true
+                            $script:CoverArtSource = "Deezer"
+                        } else {
+                            Remove-Item -LiteralPath $outputFile -ErrorAction SilentlyContinue
+                        }
                     }
                 }
+            } catch {
+                Write-Host "  Deezer: not available" -ForegroundColor Yellow
+                Write-Log "Deezer lookup failed: $_"
             }
-        } catch {
-            Write-Host "  Deezer: not available" -ForegroundColor Yellow
-            Write-Log "Deezer lookup failed: $_"
+        }
+
+        if (-not $artDownloaded) {
+            Write-Host "  No cover art found from any source (continuing without)" -ForegroundColor Yellow
+            Write-Log "No cover art found from any source"
         }
     }
 
-    if (-not $artDownloaded) {
-        Write-Host "  No cover art found from any source (continuing without)" -ForegroundColor Yellow
-        Write-Log "No cover art found from any source"
-    }
-}
-
-# Embed cover art into FLAC files if art is present
-$script:CoverArtEmbedded = 0
-$artFile = Get-ChildItem -LiteralPath $finalOutputDir -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.BaseName -in @('Front', 'Cover', 'Folder') } |
-    Select-Object -First 1
-if ($artFile -and (Get-Command metaflac -ErrorAction SilentlyContinue)) {
-    Write-Host "  Embedding cover art into FLAC files..." -ForegroundColor Gray
-    $flacFiles = Get-ChildItem -LiteralPath $finalOutputDir -Filter "*.flac" -ErrorAction SilentlyContinue
-    foreach ($flac in $flacFiles) {
-        try {
-            $tempArt = Join-Path $env:TEMP "ripaudio_embed_$([System.IO.Path]::GetRandomFileName())"
-            Copy-Item -LiteralPath $artFile.FullName -Destination $tempArt -Force
-            $embedOut = & metaflac --remove --block-type=PICTURE --dont-use-padding $flac.FullName 2>&1
-            $embedOut = & metaflac "--import-picture-from=$tempArt" $flac.FullName 2>&1
-            Remove-Item -LiteralPath $tempArt -Force -ErrorAction SilentlyContinue
-            if ($LASTEXITCODE -eq 0) {
-                $script:CoverArtEmbedded++
-            } else {
-                Write-Log "  metaflac embed failed for $($flac.Name): $embedOut"
+    # Embed cover art into FLAC files if art is present
+    $script:CoverArtEmbedded = 0
+    $artFile = Get-ChildItem -LiteralPath $finalOutputDir -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.BaseName -in @('Front', 'Cover', 'Folder') } |
+        Select-Object -First 1
+    if ($artFile -and (Get-Command metaflac -ErrorAction SilentlyContinue)) {
+        Write-Host "  Embedding cover art into FLAC files..." -ForegroundColor Gray
+        $flacFiles = Get-ChildItem -LiteralPath $finalOutputDir -Filter "*.flac" -ErrorAction SilentlyContinue
+        foreach ($flac in $flacFiles) {
+            try {
+                $tempArt = Join-Path $env:TEMP "ripaudio_embed_$([System.IO.Path]::GetRandomFileName())"
+                Copy-Item -LiteralPath $artFile.FullName -Destination $tempArt -Force
+                $embedOut = & metaflac --remove --block-type=PICTURE --dont-use-padding $flac.FullName 2>&1
+                $embedOut = & metaflac "--import-picture-from=$tempArt" $flac.FullName 2>&1
+                Remove-Item -LiteralPath $tempArt -Force -ErrorAction SilentlyContinue
+                if ($LASTEXITCODE -eq 0) {
+                    $script:CoverArtEmbedded++
+                } else {
+                    Write-Log "  metaflac embed failed for $($flac.Name): $embedOut"
+                }
+            } catch {
+                Write-Log "  Embed error for $($flac.Name): $_"
             }
-        } catch {
-            Write-Log "  Embed error for $($flac.Name): $_"
         }
+        if ($script:CoverArtEmbedded -gt 0) {
+            Write-Host "  Embedded cover art into $($script:CoverArtEmbedded)/$($flacFiles.Count) file(s)" -ForegroundColor Green
+            Write-Log "Embedded cover art into $($script:CoverArtEmbedded)/$($flacFiles.Count) FLAC file(s)"
+        } else {
+            Write-Host "  Cover art embed failed (metaflac error - run search-metadata.ps1 to embed manually)" -ForegroundColor Yellow
+            Write-Log "Cover art embed failed for all tracks"
+        }
+    } elseif ($artFile -and -not (Get-Command metaflac -ErrorAction SilentlyContinue)) {
+        Write-Host "  Cover art file exists but metaflac not installed - run search-metadata.ps1 to embed" -ForegroundColor Yellow
+        Write-Log "Cover art embed skipped: metaflac not found"
     }
-    if ($script:CoverArtEmbedded -gt 0) {
-        Write-Host "  Embedded cover art into $($script:CoverArtEmbedded)/$($flacFiles.Count) file(s)" -ForegroundColor Green
-        Write-Log "Embedded cover art into $($script:CoverArtEmbedded)/$($flacFiles.Count) FLAC file(s)"
-    } else {
-        Write-Host "  Cover art embed failed (metaflac error - run search-metadata.ps1 to embed manually)" -ForegroundColor Yellow
-        Write-Log "Cover art embed failed for all tracks"
-    }
-} elseif ($artFile -and -not (Get-Command metaflac -ErrorAction SilentlyContinue)) {
-    Write-Host "  Cover art file exists but metaflac not installed - run search-metadata.ps1 to embed" -ForegroundColor Yellow
-    Write-Log "Cover art embed skipped: metaflac not found"
 }
 
 Write-Timestamp "Step 3 complete"
