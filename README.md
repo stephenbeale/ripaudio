@@ -328,13 +328,13 @@ If a rip crashes or is cancelled mid-way, just re-run the **same command** with 
 Valid: 3/12 tracks (1, 2, 3)
 Missing: 9 tracks (4, 5, 6, 7, 8, 9, 10, 11, 12)
 
-  [1] Resume (rip tracks 4,5,6,7,8,9,10,11,12 only)
+  [1] Overwrite partial files and continue (rip tracks 4, 5, 6, 7, 8, 9, 10, 11, 12 only)
   [2] Re-rip all tracks from scratch
   [3] Abort
 ```
 
 **Menu options:**
-- **Resume** — rip only the missing/invalid tracks (passes `-l` to cyanrip)
+- **Overwrite partial files and continue** — keep the finished tracks, delete empty or damaged ones, and rip only what is missing (passes `-l` to cyanrip). Also offered as [2] on the earlier "Album folder already exists" menu, which skips this one
 - **Re-rip** — discard existing files and rip all tracks from scratch
 - **Abort** — cancel without changing anything
 

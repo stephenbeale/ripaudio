@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here.
 
+## 2026-12-22 - Overwrite Partial Files and Continue
+
+### Added
+- **"Album folder already exists" offers "overwrite partial files and continue".** It keeps the finished tracks, deletes the empty or damaged ones and rips whatever is missing, with no second menu. If the disc's track count cannot be read, it asks before deleting anything. Trigger: a stalled Otis Redding rip left a 0-byte track 1 behind.
+
+### Fixed
+- Resume said damaged tracks would be ripped again but left their files in place, and cyanrip never overwrites a file. Resume (and queue mode) now deletes them first, and stops with an error if one cannot be deleted. A track with both a good and a damaged file is no longer ripped again.
+
 ## 2026-12-16 - End Screen: Flyweight Wording
 
 ### Changed
