@@ -346,6 +346,29 @@ function Get-ReleaseArtistCredit {
 # Shows a countdown; a listed key answers at once, Enter takes the default. With console
 # input redirected (tests, piped input) it falls back to Read-Host, where an empty answer
 # or end of input is the default.
+function Remove-PartialTrackFiles {
+    # Deletes track files that failed the integrity check (empty, cut short or damaged),
+    # because cyanrip never overwrites a file that is already there. Finished tracks are
+    # not in the list, so they are kept. Returns the files that could not be deleted.
+    param([System.IO.FileInfo[]]$Files)
+    $failed = @()
+    $removed = 0
+    foreach ($file in @($Files | Where-Object { $_ })) {
+        try {
+            Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
+            $removed++
+        } catch {
+            Write-Host "  Failed to remove $($file.Name): $_" -ForegroundColor Red
+            $failed += $file
+        }
+    }
+    if ($removed -gt 0) {
+        Write-Host "Removed $removed partial file(s) so those tracks can be ripped again." -ForegroundColor Yellow
+        Write-Log "Removed $removed partial file(s) before resuming"
+    }
+    return $failed
+}
+
 function Read-ExistingFolderChoice {
     # The "folder already exists" menus: options 1..Count, plus one more that opens the
     # folder in Explorer so the existing files can be looked at before choosing. Opening
@@ -2380,6 +2403,7 @@ if ($safeArtist) {
 # Skipped entirely under -DiscNum: the shared multi-disc folder already containing an
 # earlier disc's (disc-prefixed) tracks is the expected, intended state, not a
 # different-edition conflict to prompt about.
+$script:OverwritePartial = $false
 if ($DiscNum -eq 0 -and (Test-Path -LiteralPath $finalOutputDir) -and -not $script:IsProcessingQueue) {
     $formatExtMap = @{ "flac" = "*.flac"; "mp3" = "*.mp3"; "opus" = "*.opus"; "aac" = "*.m4a"; "wav" = "*.wav"; "alac" = "*.m4a" }
     $hasAudioFiles = $false
@@ -2399,9 +2423,16 @@ if ($DiscNum -eq 0 -and (Test-Path -LiteralPath $finalOutputDir) -and -not $scri
         Write-Host "`n  $finalOutputDir" -ForegroundColor White
         Write-Host "`nIs this a different version of the same album?" -ForegroundColor Cyan
         Write-Host "  [1] Yes - add a version suffix (e.g. Limited Edition, Import, Remaster)" -ForegroundColor Yellow
-        Write-Host "  [2] No  - continue (resume/overwrite options will follow)" -ForegroundColor Yellow
+        Write-Host "  [2] No  - overwrite partial files and continue (keeps finished tracks, rips the rest)" -ForegroundColor Yellow
+        Write-Host "  [3] No  - show me the resume/re-rip options" -ForegroundColor Yellow
 
-        $versionChoice = Read-ExistingFolderChoice -Count 2 -Folder $finalOutputDir
+        $versionChoice = Read-ExistingFolderChoice -Count 3 -Folder $finalOutputDir
+
+        if ($versionChoice -eq '2') {
+            # Acted on after the disc's track count is known (see the resume check in step 1)
+            $script:OverwritePartial = $true
+            Write-Log "User chose to overwrite partial files and continue"
+        }
 
         if ($versionChoice -eq '1') {
             $suffix = $null
@@ -2743,6 +2774,7 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
             # Parse track numbers from existing filenames and validate integrity
             $validTracks = @()
             $invalidTracks = @()
+            $invalidFiles = @()
             foreach ($af in $existingAudioFiles) {
                 $trackNum = $null
                 $fileDiscNum = $null
@@ -2769,6 +2801,7 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
                         $validTracks += $trackNum
                     } else {
                         $invalidTracks += $trackNum
+                        $invalidFiles += $af
                     }
                 }
             }
@@ -2821,10 +2854,12 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
 
                 if ($script:IsProcessingQueue) {
                     Write-Host "ProcessQueue mode: auto-continuing (full rip)..." -ForegroundColor Yellow
+                } elseif ($script:OverwritePartial) {
+                    Write-Host "Overwriting the partial files and ripping all $totalTrackCount tracks." -ForegroundColor Green
                 } else {
                     Show-QuestionHint
                     Write-Host "Choose an option:" -ForegroundColor Cyan
-                    Write-Host "  [1] Continue (rip all tracks)" -ForegroundColor Yellow
+                    Write-Host "  [1] Overwrite partial files and continue (rip all tracks)" -ForegroundColor Yellow
                     Write-Host "  [2] Abort" -ForegroundColor Yellow
 
                     $choice = Read-ExistingFolderChoice -Count 2 -Folder $finalOutputDir
@@ -2869,9 +2904,7 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
                 if ($invalidTracks.Count -gt 0) {
                     $invalidList = ($invalidTracks | ForEach-Object { $_.ToString() }) -join ", "
                     Write-Host "Invalid (will re-rip): $($invalidTracks.Count) tracks ($invalidList)" -ForegroundColor Yellow
-                    # Add invalid tracks to missing list for re-rip
-                    $missingTracks = @($missingTracks + $invalidTracks | Sort-Object -Unique)
-                    $missingList = ($missingTracks | ForEach-Object { $_.ToString() }) -join ", "
+                    # Already in the missing list: that is every track without a good file
                 }
 
                 if ($script:IsProcessingQueue) {
@@ -2879,10 +2912,14 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
                     Write-Host "ProcessQueue mode: auto-resuming (ripping tracks $missingList)..." -ForegroundColor Yellow
                     $script:ResumeTrackList = ($missingTracks | ForEach-Object { $_.ToString() }) -join ","
                     Write-Log "Auto-resuming: ripping tracks $missingList ($($missingTracks.Count) of $totalTrackCount)"
+                } elseif ($script:OverwritePartial) {
+                    $script:ResumeTrackList = ($missingTracks | ForEach-Object { $_.ToString() }) -join ","
+                    Write-Host "Keeping $($validTracks.Count) finished track(s), ripping tracks $missingList." -ForegroundColor Green
+                    Write-Log "Overwrite partial and continue: ripping tracks $missingList ($($missingTracks.Count) of $totalTrackCount)"
                 } else {
                     Show-QuestionHint
                     Write-Host "Choose an option:" -ForegroundColor Cyan
-                    Write-Host "  [1] Resume (rip tracks $missingList only)" -ForegroundColor Yellow
+                    Write-Host "  [1] Overwrite partial files and continue (rip tracks $missingList only)" -ForegroundColor Yellow
                     Write-Host "  [2] Re-rip all tracks from scratch" -ForegroundColor Yellow
                     Write-Host "  [3] Abort" -ForegroundColor Yellow
 
@@ -2901,12 +2938,25 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
                         Write-Log "User chose to re-rip all tracks"
                     }
                 }
+
+                # Resuming: clear the partial files first, or cyanrip leaves them as they are
+                if ($script:ResumeTrackList) {
+                    $stuck = @(Remove-PartialTrackFiles -Files $invalidFiles)
+                    if ($stuck.Count -gt 0) {
+                        Stop-WithError -Step "STEP 1/4: Partial files" -Message "Could not delete $($stuck.Count) partial file(s) - close anything using them, then run again: $(($stuck | ForEach-Object { $_.Name }) -join ', ')"
+                    }
+                }
             }
         } else {
             # Could not determine track count -- fall back to original 2-option menu
             if ($script:IsProcessingQueue) {
                 Write-Host "ProcessQueue mode: auto-continuing with existing directory..." -ForegroundColor Yellow
             } else {
+                if ($script:OverwritePartial) {
+                    # Without the track count there is no telling which tracks are missing,
+                    # so finished tracks cannot be kept: ask rather than delete them.
+                    Write-Host "The disc's track count could not be read, so finished tracks cannot be kept." -ForegroundColor Yellow
+                }
                 Show-QuestionHint
                 Write-Host "Choose an option:" -ForegroundColor Cyan
                 Write-Host "  [1] Continue (deletes the audio files already there, then rips the whole disc)" -ForegroundColor Yellow
