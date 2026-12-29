@@ -120,9 +120,11 @@ function Stop-WithError {
 function Get-AlbumInfo {
     param([string]$AlbumPath)
 
+    # "Album\Disc 2" is named by the album's folder
+    $namedPath = if ((Split-Path -Leaf $AlbumPath) -match '^Disc \d+$') { Split-Path -Parent $AlbumPath } else { $AlbumPath }
     $info = @{
         Path = $AlbumPath
-        Name = Split-Path -Leaf $AlbumPath
+        Name = Split-Path -Leaf $namedPath
         Artist = ""
         HasCue = $false
         HasLog = $false
@@ -134,7 +136,7 @@ function Get-AlbumInfo {
     }
 
     # Check parent directory for artist name
-    $parentPath = Split-Path -Parent $AlbumPath
+    $parentPath = Split-Path -Parent $namedPath
     $parentName = Split-Path -Leaf $parentPath
     if ($parentName -ne "Music" -and $parentName -ne (Split-Path -Leaf $MusicRoot)) {
         $info.Artist = $parentName
