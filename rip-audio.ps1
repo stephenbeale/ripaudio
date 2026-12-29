@@ -50,8 +50,26 @@ param(
     # by the duplicate-file/resume checks - only this disc's own "$DiscNum-NN" files
     # are ever considered.
     [Parameter()]
-    [ValidateRange(1, 99)]
+    [ValidateRange(0, 99)]
     [int]$DiscNum = 0,
+
+    # An audiobook or a course on CD. Kept like a TV series: one folder per book, one folder
+    # per disc, in the Audiobooks library:
+    #   F:\Audiobooks\<Author>\<Title>\Disc 2\<Title> - Disc 2 - 01 - <Track>.mp3
+    # -album is the title, -artist the author or publisher, -DiscNum the disc (0 = one disc,
+    # straight in the title's folder).
+    [Parameter()]
+    [switch]$Audiobook,
+
+    # How many discs the set has; with -Audiobook and -DiscNum it goes in the files' tags.
+    [Parameter()]
+    [ValidateRange(0, 99)]
+    [int]$TotalDiscs = 0,
+
+    # Save into this folder instead of <OutputDrive>\Music (or \Audiobooks). The artist's and
+    # album's own folders are made inside it. Must be on a drive with a letter.
+    [Parameter()]
+    [string]$OutputFolder = "",
 
     # No questions: every prompt gets a safe answer (see Get-UnattendedAnswer) and the
     # answer is printed. For front ends such as RipDisc's Windows app, which run this
@@ -110,6 +128,109 @@ if ($Unattended) {
         Write-Host "$Prompt`: $($result.Answer)   (answered automatically)" -ForegroundColor DarkGray
         return $result.Answer
     }
+}
+
+# ========== WHERE THE FILES GO, AND THEIR NAMES ==========
+# The folder an album, or one disc of an audiobook, is saved in.
+function Get-AlbumFolder {
+    param(
+        [string]$OutputDrive,
+        [string]$OutputFolder,
+        [string]$SafeArtist,
+        [string]$SafeAlbum,
+        [switch]$Audiobook,
+        [int]$Disc
+    )
+    $root = if ($OutputFolder) { $OutputFolder.TrimEnd('\') } elseif ($Audiobook) { "$OutputDrive\Audiobooks" } else { "$OutputDrive\Music" }
+    $parts = @($root, $SafeArtist, $SafeAlbum)
+    if ($Audiobook -and $Disc -gt 0) { $parts += "Disc $Disc" }
+    return (@($parts | Where-Object { $_ }) -join '\')
+}
+
+# What a file's name says: @{ Disc; Track; Title }, or $null without a track number. Reads
+# "01 - Title", cyanrip's "2.01 - Title" and this script's "Book - Disc 2 - 01 - Title".
+function Get-TrackNameParts {
+    param([string]$BaseName, [string]$Book = "")
+    $rest = $BaseName
+    $disc = $null
+    if ($Book -and $rest.StartsWith("$Book - ", [StringComparison]::OrdinalIgnoreCase)) {
+        $rest = $rest.Substring($Book.Length + 3)
+        if ($rest -match '^Disc (\d+) - (.*)$') { $disc = [int]$Matches[1]; $rest = $Matches[2] }
+    }
+    if ($rest -notmatch '^(?:(\d+)\.)?(\d{1,3})(?:\s*-\s*(.*)|(_DATA_ERROR)?)$') { return $null }
+    if ($Matches[1]) { $disc = [int]$Matches[1] }
+    return @{ Disc = $disc; Track = [int]$Matches[2]; Title = "$($Matches[3])$($Matches[4])" }
+}
+
+# "Book - Disc 2 - 01 - Title" for a ripped file; $null when it has no track number.
+# Placeholder titles ("Unknown track") are left out, a _DATA_ERROR mark is kept.
+function Get-AudiobookTrackName {
+    param([string]$BaseName, [string]$Book, [int]$Disc)
+    $parts = Get-TrackNameParts -BaseName $BaseName -Book $Book
+    if (-not $parts) { return $null }
+    $title = $parts.Title
+    $mark = if ($title -match '_DATA_ERROR$') { '_DATA_ERROR' } else { '' }
+    $title = ($title -replace '_DATA_ERROR$', '').Trim()
+    if ($title -match '^(Track\s*\d+|Unknown track.*)$') { $title = '' }
+    $name = $Book
+    if ($Disc -gt 0) { $name += " - Disc $Disc" }
+    $name += " - {0:D2}" -f $parts.Track
+    if ($title) { $name += " - $title" }
+    return "$name$mark"
+}
+
+# In a folder shared by a set's discs (-DiscNum): whether every audio file there belongs to
+# another disc ("1.05 - Title" when this is disc 2), so nothing of this disc is there yet.
+function Test-OnlyOtherDiscs {
+    param([string[]]$BaseNames, [int]$Disc)
+    foreach ($name in $BaseNames) {
+        $parts = Get-TrackNameParts -BaseName $name
+        if (-not $parts -or -not $parts.Disc -or $parts.Disc -eq $Disc) { return $false }
+    }
+    return $true
+}
+
+# A value for cyanrip's -a list, which splits on ":" and "=". Escaping them is not enough:
+# "ZTest\: It's French" came out as "ZTest:album_artist= It's French" (cyanrip 0.9.3), so they
+# become dashes. An apostrophe opens a quoted part and does need its backslash.
+function ConvertTo-CyanripValue {
+    param([string]$Value)
+    return "$Value" -replace '"', "'" -replace '\\', '/' -replace '\s*:\s+', ' - ' -replace '[:=]', '-' -replace "'", "\'"
+}
+
+# "Abort" was chosen. Without a person there (-Unattended) that is a rip that did not happen,
+# so say why and end with 3; ending with 0 told the front end that the CD was done.
+function Stop-Aborted {
+    param([string]$Why = "")
+    if ($Unattended) {
+        Write-Host "STOPPED (no questions mode): $Why" -ForegroundColor Red
+        Write-Log "Stopped without ripping: $Why"
+        Enable-ConsoleClose
+        exit 3
+    }
+    Write-Host "Aborted by user." -ForegroundColor Yellow
+    Enable-ConsoleClose
+    exit 0
+}
+
+if ($Audiobook -and ($Queue -or $ProcessQueue)) {
+    Write-Host "ERROR: -Audiobook cannot be used with the queue yet." -ForegroundColor Red
+    exit 1
+}
+# Each disc of an audiobook has its own folder, so none of the shared-folder handling that
+# -DiscNum turns on for music applies to it.
+$script:BookDisc = 0
+if ($Audiobook) {
+    $script:BookDisc = $DiscNum
+    $DiscNum = 0
+}
+if ($OutputFolder) {
+    if ($OutputFolder -notmatch '^[A-Za-z]:[\\/]') {
+        Write-Host "ERROR: -OutputFolder must be a full path on a drive with a letter, like F:\Audiobooks." -ForegroundColor Red
+        exit 1
+    }
+    $OutputFolder = [System.IO.Path]::GetFullPath($OutputFolder).TrimEnd('\')
+    $OutputDrive = $OutputFolder.Substring(0, 2)
 }
 
 # Ensure cyanrip/metaflac output is decoded as UTF-8 (PS5.1 defaults to system locale)
@@ -848,8 +969,8 @@ function Get-SiblingDiscTitles {
     $leaf = Split-Path -Leaf $OutputDir
     if (-not $DiscNumber -and $leaf -match '\bDisc\s*(\d+)\s*$') { $DiscNumber = [int]$Matches[1] }
     if (-not $DiscNumber -or -not $Files -or $Files.Count -eq 0) { return $null }
+    # Empty for an audiobook's "Disc 2" folder, whose other discs are "Disc 1", "Disc 3" beside it
     $base = $leaf -replace '\s*\bDisc\s*\d+\s*$', ''
-    if (-not $base) { return $null }
     $parent = Split-Path -Parent $OutputDir
     $pattern = '^' + [regex]::Escape($base) + '\s*\bDisc\s*\d+\s*$'
 
@@ -2121,6 +2242,7 @@ if (-not $Queue -and -not $ProcessQueue) {
         Write-Log "Drive $driveLetter disc label is '$selectedDiscLabel', expected 'Audio CD'"
         $labelChoice = Read-Host "Rip from $driveLetter anyway? (y/N)"
         if ($labelChoice -notmatch '^[Yy]') {
+            if ($Unattended) { Stop-Aborted "the disc in $driveLetter is '$selectedDiscLabel', not a music CD." }
             Write-Host "Aborted. Re-run with -Drive set to the drive holding the audio CD." -ForegroundColor Yellow
             Enable-ConsoleClose
             exit 0
@@ -2368,7 +2490,13 @@ if (-not $album -and -not $script:IsProcessingQueue) {
         # For multi-disc albums with >1 disc, append "Disc N" - unless the user
         # explicitly passed -DiscNum, which opts into the shared-folder mode below
         # instead (one folder for the whole set, disc-prefixed track filenames).
-        if ($DiscNum -eq 0 -and $discMeta.TotalDiscs -and $discMeta.TotalDiscs -gt 1 -and $discMeta.DiscNum) {
+        if ($Audiobook) {
+            # Its disc has a folder of its own; a typed disc number wins
+            if ($discMeta.TotalDiscs -and $discMeta.TotalDiscs -gt 1) {
+                if (-not $script:BookDisc -and $discMeta.DiscNum) { $script:BookDisc = $discMeta.DiscNum }
+                if (-not $TotalDiscs) { $TotalDiscs = [math]::Min(99, $discMeta.TotalDiscs) }
+            }
+        } elseif ($DiscNum -eq 0 -and $discMeta.TotalDiscs -and $discMeta.TotalDiscs -gt 1 -and $discMeta.DiscNum) {
             $album = "$album Disc $($discMeta.DiscNum)"
         }
 
@@ -2425,12 +2553,8 @@ $safeAlbum = ConvertTo-SafeFolderName $album
 $safeArtist = ConvertTo-SafeFolderName $artist
 
 # Build output directory path
-# Format: E:\Music\{Artist}\{Album}\ or E:\Music\{Album}\ if no artist
-if ($safeArtist) {
-    $finalOutputDir = "$outputDriveLetter\Music\$safeArtist\$safeAlbum"
-} else {
-    $finalOutputDir = "$outputDriveLetter\Music\$safeAlbum"
-}
+# Format: E:\Music\{Artist}\{Album}\ or E:\Music\{Album}\ if no artist (see Get-AlbumFolder)
+$finalOutputDir = Get-AlbumFolder -OutputDrive $outputDriveLetter -OutputFolder $OutputFolder -SafeArtist $safeArtist -SafeAlbum $safeAlbum -Audiobook:$Audiobook -Disc $script:BookDisc
 
 # ========== DUPLICATE VERSION CHECK ==========
 # If output directory already exists with audio files, offer to add a version suffix
@@ -2474,11 +2598,7 @@ if ($DiscNum -eq 0 -and (Test-Path -LiteralPath $finalOutputDir) -and -not $scri
 
             # Rebuild output directory with suffix appended to album name
             $safeAlbum = "$safeAlbum ($safeSuffix)"
-            if ($safeArtist) {
-                $finalOutputDir = "$outputDriveLetter\Music\$safeArtist\$safeAlbum"
-            } else {
-                $finalOutputDir = "$outputDriveLetter\Music\$safeAlbum"
-            }
+            $finalOutputDir = Get-AlbumFolder -OutputDrive $outputDriveLetter -OutputFolder $OutputFolder -SafeArtist $safeArtist -SafeAlbum $safeAlbum -Audiobook:$Audiobook -Disc $script:BookDisc
             Write-Host "`nNew output directory:" -ForegroundColor Green
             Write-Host "  $finalOutputDir" -ForegroundColor White
             Write-Log "Version suffix applied: '$suffix' -> output dir: $finalOutputDir"
@@ -2797,7 +2917,13 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
             $totalTrackCount = Get-DiscTrackCount -OutputDir $finalOutputDir -DriveLetter $driveLetter -Fresh
         }
 
-        if ($totalTrackCount -and $existingAudioFiles.Count -gt 0) {
+        if ($DiscNum -gt 0 -and (Test-OnlyOtherDiscs -BaseNames @(Get-ChildItem -LiteralPath $finalOutputDir -File -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Extension -in @(".flac",".mp3",".opus",".m4a",".wav",".aac") } | ForEach-Object { $_.BaseName }) -Disc $DiscNum)) {
+            # The next disc of a set: nothing to resume, overwrite or ask about. (The menus below
+            # ended in "Abort" in -Unattended mode, so a set's second disc was never ripped.)
+            Write-Host "Nothing of disc $DiscNum is there yet - ripping it beside the other disc(s)." -ForegroundColor Green
+            Write-Log "Shared folder holds only other discs - ripping disc $DiscNum"
+        } elseif ($totalTrackCount -and $existingAudioFiles.Count -gt 0) {
             # Parse track numbers from existing filenames and validate integrity
             $validTracks = @()
             $invalidTracks = @()
@@ -2805,12 +2931,11 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
                 $trackNum = $null
                 $fileDiscNum = $null
                 # Handle both "01 - Title.flac" and "1.01 - Title.flac" (multi-disc) formats
-                if ($af.BaseName -match '^(\d+)\.(\d+)\s*-') {
-                    # Multi-disc format: disc.track -- use the track part
-                    $fileDiscNum = [int]$Matches[1]
-                    $trackNum = [int]$Matches[2]
-                } elseif ($af.BaseName -match '^(\d+)\s*-') {
-                    $trackNum = [int]$Matches[1]
+                # (and an audiobook's "Book - Disc 1 - 01 - Title")
+                $nameParts = Get-TrackNameParts -BaseName $af.BaseName -Book $(if ($Audiobook) { $safeAlbum })
+                if ($nameParts) {
+                    $fileDiscNum = $nameParts.Disc
+                    $trackNum = $nameParts.Track
                 }
 
                 # Under -DiscNum (shared multi-disc folder), a bare-named file or a
@@ -2862,9 +2987,7 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
                         Write-Log "All $totalTrackCount tracks valid - user chose to skip rip"
                         $script:SkipRip = $true
                     } elseif ($choice -eq '3') {
-                        Write-Host "Aborted by user." -ForegroundColor Yellow
-                        Enable-ConsoleClose
-                        exit 0
+                        Stop-Aborted "the files of this disc are already there, and nothing is ever overwritten: $finalOutputDir"
                     } else {
                         Write-Host "Re-ripping all tracks from scratch." -ForegroundColor Yellow
                         Write-Log "User chose to re-rip all tracks"
@@ -2888,9 +3011,7 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
                     $choice = Read-ExistingFolderChoice -Count 2 -Folder $finalOutputDir
 
                     if ($choice -eq '2') {
-                        Write-Host "Aborted by user." -ForegroundColor Yellow
-                        Enable-ConsoleClose
-                        exit 0
+                        Stop-Aborted "the files of this disc are already there, and nothing is ever overwritten: $finalOutputDir"
                     }
                 }
                 # Remove the stale/invalid audio files so cyanrip can rip fresh.
@@ -2932,9 +3053,10 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
                     $missingList = ($missingTracks | ForEach-Object { $_.ToString() }) -join ", "
                 }
 
-                if ($script:IsProcessingQueue) {
-                    # Auto-resume in ProcessQueue mode
-                    Write-Host "ProcessQueue mode: auto-resuming (ripping tracks $missingList)..." -ForegroundColor Yellow
+                if ($script:IsProcessingQueue -or $Unattended) {
+                    # Auto-resume in ProcessQueue mode, and with nobody there to ask: only the
+                    # missing tracks are ripped, so nothing good is overwritten
+                    Write-Host "No questions mode: auto-resuming (ripping tracks $missingList)..." -ForegroundColor Yellow
                     $script:ResumeTrackList = ($missingTracks | ForEach-Object { $_.ToString() }) -join ","
                     Write-Log "Auto-resuming: ripping tracks $missingList ($($missingTracks.Count) of $totalTrackCount)"
                 } else {
@@ -2951,9 +3073,7 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
                         Write-Host "Resuming: will rip tracks $missingList only." -ForegroundColor Green
                         Write-Log "Resuming: ripping tracks $missingList ($($missingTracks.Count) of $totalTrackCount)"
                     } elseif ($choice -eq '3') {
-                        Write-Host "Aborted by user." -ForegroundColor Yellow
-                        Enable-ConsoleClose
-                        exit 0
+                        Stop-Aborted "the files of this disc are already there, and nothing is ever overwritten: $finalOutputDir"
                     } else {
                         Write-Host "Re-ripping all tracks from scratch." -ForegroundColor Yellow
                         Write-Log "User chose to re-rip all tracks"
@@ -2973,9 +3093,7 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
                 $choice = Read-ExistingFolderChoice -Count 2 -Folder $finalOutputDir
 
                 if ($choice -eq '2') {
-                    Write-Host "Aborted by user." -ForegroundColor Yellow
-                    Enable-ConsoleClose
-                    exit 0
+                    Stop-Aborted "the files of this disc are already there, and nothing is ever overwritten: $finalOutputDir"
                 }
             }
             Write-Log "User chose to continue with existing directory"
@@ -3082,9 +3200,7 @@ try {
                     Write-Host "  [R] Retry | [Q] Quit" -ForegroundColor White
                 }
             } elseif ($mbChoice -match "^[Qq]") {
-                Write-Host "Aborted by user." -ForegroundColor Yellow
-                Enable-ConsoleClose
-                exit 0
+                Stop-Aborted "MusicBrainz could not be reached."
             } else {
                 Write-Host "Invalid choice. Enter R or Q" -ForegroundColor Yellow
             }
@@ -3123,9 +3239,7 @@ try {
                 $script:MetadataSource = "Generic"
                 $resolved = $true
             } elseif ($mbChoice -match "^[Qq]") {
-                Write-Host "Aborted by user." -ForegroundColor Yellow
-                Enable-ConsoleClose
-                exit 0
+                Stop-Aborted "MusicBrainz could not be reached."
             } else {
                 Write-Host "Invalid choice. Enter R, C, or Q" -ForegroundColor Yellow
             }
@@ -3209,6 +3323,15 @@ if ($script:TrackLengthMatch -and -not $skipMusicBrainz) {
 # Add -N flag if user chose to skip MusicBrainz
 if ($skipMusicBrainz) {
     $cyanripArgs += @("-N")
+}
+
+# An audiobook's tags: the title and author given, the same on every disc, so players keep
+# the set together. cyanrip still takes the track names from MusicBrainz.
+if ($Audiobook) {
+    $bookTags = "album=$(ConvertTo-CyanripValue $album)"
+    if ($artist) { $bookTags += ":album_artist=$(ConvertTo-CyanripValue $artist)" }
+    $cyanripArgs += @("-a", "$($bookTags):genre=Audiobook")
+    if ($script:BookDisc -gt 0 -and $TotalDiscs -ge $script:BookDisc) { $cyanripArgs += @("-c", "$($script:BookDisc)/$TotalDiscs") }
 }
 
 # Add -R flag if release was pre-selected during discovery
@@ -3963,12 +4086,9 @@ if ($postRipValid.Count -eq 0) {
     $script:DiscTrackTotal = Get-DiscTrackCount -OutputDir $finalOutputDir -DriveLetter $driveLetter -Fresh
     if ($script:DiscTrackTotal) {
         $foundTrackNums = @($postRipValid | ForEach-Object {
-            if ($_.BaseName -match '^(\d+)\.(\d+)\s*-') {
-                # -DiscNum shared folder: only this disc's own "N.NN - " files count
-                if ($DiscNum -gt 0 -and [int]$Matches[1] -eq $DiscNum) { [int]$Matches[2] }
-            } elseif ($_.BaseName -match '^(\d+)(\s*-|$)') {
-                [int]$Matches[1]
-            }
+            $nameParts = Get-TrackNameParts -BaseName $_.BaseName -Book $(if ($Audiobook) { $safeAlbum })
+            # -DiscNum shared folder: only this disc's own "N.NN - " files count
+            if ($nameParts -and ($DiscNum -eq 0 -or -not $nameParts.Disc -or $nameParts.Disc -eq $DiscNum)) { $nameParts.Track }
         } | Sort-Object -Unique)
         if ($foundTrackNums.Count -gt 0) {
             $script:MissingTracks = @(1..$script:DiscTrackTotal | Where-Object { $_ -notin $foundTrackNums -and $_ -notin $script:SkippedTracks })
@@ -4226,6 +4346,9 @@ if ($rippedTracks.Count -gt 0 -and ($skipMusicBrainz -or $hasGenericNames)) {
             }
         }
         Write-Host "Track renaming complete ($($script:TitleSource))" -ForegroundColor Green
+    } elseif ($Audiobook) {
+        # No track names: they are named after the book further down
+        Write-Log "No track names found - files get the book's name and their number"
     } else {
         # No CDDB data - rename using script params (generic: ## - Artist - Album)
         Write-Host "`nRenaming tracks with disc details..." -ForegroundColor Yellow
@@ -4315,11 +4438,11 @@ if ($rippedTracks.Count -gt 0 -and $detectedFormat -eq "flac") {
         $totalTracks = if ($script:DiscTrackTotal -and $script:DiscTrackTotal -ge $rippedTracks.Count) { $script:DiscTrackTotal } else { $rippedTracks.Count }
 
         foreach ($track in $rippedTracks) {
-            # Extract track number from filename
-            $trackNum = 1
-            if ($track.BaseName -match '^(\d{1,2})(?=\s*-\s|$)') {
-                $trackNum = [int]$Matches[1]
-            }
+            # Extract track number from filename. Without one, or for another disc's file in a
+            # shared -DiscNum folder, leave the tags alone: "1.05 - Title" used to become track 1.
+            $nameParts = Get-TrackNameParts -BaseName $track.BaseName -Book $(if ($Audiobook) { $safeAlbum })
+            if (-not $nameParts -or ($DiscNum -gt 0 -and $nameParts.Disc -and $nameParts.Disc -ne $DiscNum)) { continue }
+            $trackNum = $nameParts.Track
 
             # Build track title: CDDB > existing tag > generic "Track ##"
             $trackIdx = $trackNum - 1
@@ -4409,6 +4532,24 @@ if ($DiscNum -gt 0) {
         }
         Write-Host "Done." -ForegroundColor Green
     }
+}
+
+# ========== AUDIOBOOK NAMES (-Audiobook) ==========
+# "01 - Title" (or cyanrip's "2.01 - Title") -> "Book - Disc 2 - 01 - Title"
+if ($Audiobook) {
+    Write-Host "`nNaming the files after the book..." -ForegroundColor Yellow
+    foreach ($f in @(Get-ChildItem -LiteralPath $finalOutputDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @(".flac",".mp3",".opus",".m4a",".wav",".aac") })) {
+        $newBase = Get-AudiobookTrackName -BaseName $f.BaseName -Book $safeAlbum -Disc $script:BookDisc
+        if (-not $newBase -or $newBase -ceq $f.BaseName) { continue }
+        try {
+            Rename-Item -LiteralPath $f.FullName -NewName "$newBase$($f.Extension)" -ErrorAction Stop
+            Write-Log "Renamed for the book: $($f.Name) -> $newBase$($f.Extension)"
+        } catch {
+            Write-Host "  Failed to rename $($f.Name): $_" -ForegroundColor Red
+            Write-Log "WARNING: Failed to rename $($f.Name) for the book: $_"
+        }
+    }
+    Write-Host "Done." -ForegroundColor Green
 }
 
 # Eject disc after successful rip
@@ -4807,6 +4948,8 @@ if ($arResults.DbStatus -eq "found" -and $arResults.TracksVerified -ge 0) {
 } elseif ($arResults.DbStatus -eq "not found") {
     Write-Host "  AccurateRip: disc not in database" -ForegroundColor White
 }
+# A damaged track is met twice: when its error is reported and when the rip is checked
+$script:DataErrorTracks = @($script:DataErrorTracks | Select-Object -Unique)
 if ($script:SkippedTracks.Count -gt 0) {
     Write-Host "  Skipped (unreadable): $($script:SkippedTracks.Count) track(s) (tracks $($script:SkippedTracks -join ', '))" -ForegroundColor Red
 }

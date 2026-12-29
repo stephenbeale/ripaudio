@@ -75,7 +75,7 @@ Install-Module RipAudio
 ## Usage
 
 ```
-.\rip-audio.ps1 [-album <string>] [-artist <string>] [-Drive <string>] [-OutputDrive <string>] [-format <string>] [-Quality <int>] [-RequireMusicBrainz] [-Queue] [-ProcessQueue] [-CheckEbayPrice] [-DiscNum <int>]
+.\rip-audio.ps1 [-album <string>] [-artist <string>] [-Drive <string>] [-OutputDrive <string>] [-format <string>] [-Quality <int>] [-RequireMusicBrainz] [-Queue] [-ProcessQueue] [-CheckEbayPrice] [-DiscNum <int>] [-Audiobook] [-TotalDiscs <int>] [-OutputFolder <string>]
 ```
 
 ### Parameters
@@ -93,6 +93,9 @@ Install-Module RipAudio
 | `-ProcessQueue` | No | - | Process all entries in the rip queue sequentially |
 | `-CheckEbayPrice` | No | - | Print a clickable eBay UK sold-listings search URL for the album in the FILE SUMMARY (Buy It Now, Very Good+ condition, UK only, sold listings) |
 | `-DiscNum` | No | - | Opt-in multi-disc mode (1-99): rip into ONE shared album folder instead of a separate "Disc N" folder, with track filenames prefixed by disc number so discs don't collide. See "Multi-Disc Albums" below |
+| `-Audiobook` | No | - | An audiobook or course: saved as `Audiobooks\<artist>\<album>\Disc N\<album> - Disc N - 01 - <track>`, one folder per disc (`-DiscNum`) |
+| `-TotalDiscs` | No | - | How many discs an `-Audiobook` set has; goes in the tags |
+| `-OutputFolder` | No | - | Save into this folder instead of `<OutputDrive>\Music` (or `\Audiobooks`) |
 
 ### Examples
 
@@ -173,6 +176,12 @@ Install-Module RipAudio
 # Or override manually:
 .\rip-audio.ps1 -album "Mothership Disc 1" -artist "Led Zeppelin" -Drive G:
 .\rip-audio.ps1 -album "Mothership Disc 2" -artist "Led Zeppelin" -Drive G:
+```
+
+**Rip an audiobook or a course, disc by disc:**
+```powershell
+.\rip-audio.ps1 -Audiobook -album "Complete French" -artist "Teach Yourself" -DiscNum 1 -TotalDiscs 8 -format mp3
+.\rip-audio.ps1 -Audiobook -album "Complete French" -artist "Teach Yourself" -DiscNum 2 -TotalDiscs 8 -format mp3
 ```
 
 **Rip a double album into ONE shared folder instead, with `-DiscNum`:**
