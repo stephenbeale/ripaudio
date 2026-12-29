@@ -75,7 +75,7 @@ Install-Module RipAudio
 ## Usage
 
 ```
-.\rip-audio.ps1 [-album <string>] [-artist <string>] [-Drive <string>] [-OutputDrive <string>] [-format <string>] [-Quality <int>] [-RequireMusicBrainz] [-Queue] [-ProcessQueue] [-CheckEbayPrice] [-DiscNum <int>] [-Audiobook] [-TotalDiscs <int>] [-OutputFolder <string>]
+.\rip-audio.ps1 [-album <string>] [-artist <string>] [-Drive <string>] [-OutputDrive <string>] [-format <string>] [-Quality <int>] [-RequireMusicBrainz] [-Queue] [-ProcessQueue] [-CheckEbayPrice] [-Disc <int>] [-Audiobook] [-TotalDiscs <int>] [-OutputFolder <string>]
 ```
 
 ### Parameters
@@ -92,8 +92,8 @@ Install-Module RipAudio
 | `-Queue` | No | - | Add album to rip queue instead of ripping immediately |
 | `-ProcessQueue` | No | - | Process all entries in the rip queue sequentially |
 | `-CheckEbayPrice` | No | - | Print a clickable eBay UK sold-listings search URL for the album in the FILE SUMMARY (Buy It Now, Very Good+ condition, UK only, sold listings) |
-| `-DiscNum` | No | - | Opt-in multi-disc mode (1-99): rip into ONE shared album folder instead of a separate "Disc N" folder, with track filenames prefixed by disc number so discs don't collide. See "Multi-Disc Albums" below |
-| `-Audiobook` | No | - | An audiobook or course: saved as `Audiobooks\<artist>\<album>\Disc N\<album> - Disc N - 01 - <track>`, one folder per disc (`-DiscNum`) |
+| `-Disc` | No | - | (`-DiscNum` still works.) Opt-in multi-disc mode (1-99): rip into ONE shared album folder instead of a separate "Disc N" folder, with track filenames prefixed by disc number so discs don't collide. See "Multi-Disc Albums" below |
+| `-Audiobook` | No | - | An audiobook or course: saved as `Audiobooks\<artist>\<album>\Disc N\<album> - Disc N - 01 - <track>`, one folder per disc (`-Disc`) |
 | `-TotalDiscs` | No | - | How many discs an `-Audiobook` set has; goes in the tags |
 | `-OutputFolder` | No | - | Save into this folder instead of `<OutputDrive>\Music` (or `\Audiobooks`) |
 
@@ -180,15 +180,15 @@ Install-Module RipAudio
 
 **Rip an audiobook or a course, disc by disc:**
 ```powershell
-.\rip-audio.ps1 -Audiobook -album "Complete French" -artist "Teach Yourself" -DiscNum 1 -TotalDiscs 8 -format mp3
-.\rip-audio.ps1 -Audiobook -album "Complete French" -artist "Teach Yourself" -DiscNum 2 -TotalDiscs 8 -format mp3
+.\rip-audio.ps1 -Audiobook -album "Complete French" -artist "Teach Yourself" -Disc 1 -TotalDiscs 8 -format mp3
+.\rip-audio.ps1 -Audiobook -album "Complete French" -artist "Teach Yourself" -Disc 2 -TotalDiscs 8 -format mp3
 ```
 
-**Rip a double album into ONE shared folder instead, with `-DiscNum`:**
+**Rip a double album into ONE shared folder instead, with `-Disc`:**
 ```powershell
-.\rip-audio.ps1 -album "The Complete Greatest Hits" -artist "Eagles" -Drive D: -DiscNum 1
+.\rip-audio.ps1 -album "The Complete Greatest Hits" -artist "Eagles" -Drive D: -Disc 1
 # insert disc 2, then:
-.\rip-audio.ps1 -album "The Complete Greatest Hits" -artist "Eagles" -Drive H: -DiscNum 2
+.\rip-audio.ps1 -album "The Complete Greatest Hits" -artist "Eagles" -Drive H: -Disc 2
 ```
 Both discs land in `F:\Music\Eagles\The Complete Greatest Hits\`, with each disc's tracks prefixed by disc number (`1.01 - Take It Easy.flac`, `2.01 - ...`) so disc 2's own track 1 never collides with disc 1's. See "Multi-Disc Albums" below for details.
 
@@ -416,19 +416,19 @@ This ensures proper track names, album art, and metadata for your specific relea
 
 By default, each disc of a multi-disc set gets its own output folder (`Album Disc 1`, `Album Disc 2`, ...) as described above — that's unchanged and still the default whether the disc number is auto-detected or you pass different `-album` values yourself.
 
-**To rip a whole multi-disc set into ONE shared folder instead**, pass `-DiscNum <n>` when ripping each disc:
+**To rip a whole multi-disc set into ONE shared folder instead**, pass `-Disc <n>` when ripping each disc:
 
 ```powershell
-.\rip-audio.ps1 -album "The Complete Greatest Hits" -artist "Eagles" -Drive D: -DiscNum 1
+.\rip-audio.ps1 -album "The Complete Greatest Hits" -artist "Eagles" -Drive D: -Disc 1
 # swap discs, then:
-.\rip-audio.ps1 -album "The Complete Greatest Hits" -artist "Eagles" -Drive H: -DiscNum 2
+.\rip-audio.ps1 -album "The Complete Greatest Hits" -artist "Eagles" -Drive H: -Disc 2
 ```
 
 - Both rips use the **same** `-album`/`-artist` (no "Disc N" suffix) and land in one folder: `F:\Music\Eagles\The Complete Greatest Hits\`.
 - Every track filename is prefixed with its disc number (`1.01 - Take It Easy.flac`, `2.01 - Hotel California (Live).flac`) so disc 2's own track 1 never collides with disc 1's — cyanrip always numbers a disc's own tracks starting at 1, and without a disc-aware prefix, ripping straight into a shared folder would make the second disc's tracks either fail to write (cyanrip won't overwrite an existing file) or silently overwrite the first disc's.
-- The "directory already exists" check and the resume/missing-track detection are both disc-aware under `-DiscNum` — an earlier disc's files sitting in the shared folder are recognised as belonging to another disc and left alone, never treated as stale or as satisfying the current disc's track list.
+- The "directory already exists" check and the resume/missing-track detection are both disc-aware under `-Disc` — an earlier disc's files sitting in the shared folder are recognised as belonging to another disc and left alone, never treated as stale or as satisfying the current disc's track list.
 - Cover art is only fetched/embedded once — if disc 1 already downloaded it, disc 2's rip reuses it rather than searching again.
-- **Known gap:** `search-metadata.ps1`'s multi-disc handling still expects one folder = one disc when matching against a MusicBrainz medium, so it does not yet understand a `-DiscNum`-merged shared folder. Don't run it against a merged multi-disc folder yet — tag manually, or wait for that follow-up.
+- **Known gap:** `search-metadata.ps1`'s multi-disc handling still expects one folder = one disc when matching against a MusicBrainz medium, so it does not yet understand a `-Disc`-merged shared folder. Don't run it against a merged multi-disc folder yet — tag manually, or wait for that follow-up.
 - **Known gap:** the end-of-run "these tracks look untagged, run search-metadata.ps1?" prompt's generic-filename detection doesn't recognise the `N.NN - ` prefix pattern, so it may under-flag a still-generically-named multi-disc rip. `Unknown track`-named files are still caught fine.
 
 ## Logging

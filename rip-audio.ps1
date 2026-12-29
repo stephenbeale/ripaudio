@@ -47,21 +47,22 @@ param(
     # omitting this leaves every existing single-disc and auto-detected multi-disc
     # (separate "Album Disc N" folders) behaviour completely unchanged. Existing files
     # belonging to OTHER disc numbers in the shared folder are left alone and ignored
-    # by the duplicate-file/resume checks - only this disc's own "$DiscNum-NN" files
+    # by the duplicate-file/resume checks - only this disc's own "$Disc-NN" files
     # are ever considered.
     [Parameter()]
     [ValidateRange(0, 99)]
-    [int]$DiscNum = 0,
+    [Alias('DiscNum')] # its name until 2026-12-29
+    [int]$Disc = 0,
 
     # An audiobook or a course on CD. Kept like a TV series: one folder per book, one folder
     # per disc, in the Audiobooks library:
     #   F:\Audiobooks\<Author>\<Title>\Disc 2\<Title> - Disc 2 - 01 - <Track>.mp3
-    # -album is the title, -artist the author or publisher, -DiscNum the disc (0 = one disc,
+    # -album is the title, -artist the author or publisher, -Disc the disc (0 = one disc,
     # straight in the title's folder).
     [Parameter()]
     [switch]$Audiobook,
 
-    # How many discs the set has; with -Audiobook and -DiscNum it goes in the files' tags.
+    # How many discs the set has; with -Audiobook and -Disc it goes in the files' tags.
     [Parameter()]
     [ValidateRange(0, 99)]
     [int]$TotalDiscs = 0,
@@ -179,7 +180,7 @@ function Get-AudiobookTrackName {
     return "$name$mark"
 }
 
-# In a folder shared by a set's discs (-DiscNum): whether every audio file there belongs to
+# In a folder shared by a set's discs (-Disc): whether every audio file there belongs to
 # another disc ("1.05 - Title" when this is disc 2), so nothing of this disc is there yet.
 function Test-OnlyOtherDiscs {
     param([string[]]$BaseNames, [int]$Disc)
@@ -218,11 +219,11 @@ if ($Audiobook -and ($Queue -or $ProcessQueue)) {
     exit 1
 }
 # Each disc of an audiobook has its own folder, so none of the shared-folder handling that
-# -DiscNum turns on for music applies to it.
+# -Disc turns on for music applies to it.
 $script:BookDisc = 0
 if ($Audiobook) {
-    $script:BookDisc = $DiscNum
-    $DiscNum = 0
+    $script:BookDisc = $Disc
+    $Disc = 0
 }
 if ($OutputFolder) {
     if ($OutputFolder -notmatch '^[A-Za-z]:[\\/]') {
@@ -2488,7 +2489,7 @@ if (-not $album -and -not $script:IsProcessingQueue) {
         $album = $discMeta.Album
 
         # For multi-disc albums with >1 disc, append "Disc N" - unless the user
-        # explicitly passed -DiscNum, which opts into the shared-folder mode below
+        # explicitly passed -Disc, which opts into the shared-folder mode below
         # instead (one folder for the whole set, disc-prefixed track filenames).
         if ($Audiobook) {
             # Its disc has a folder of its own; a typed disc number wins
@@ -2496,7 +2497,7 @@ if (-not $album -and -not $script:IsProcessingQueue) {
                 if (-not $script:BookDisc -and $discMeta.DiscNum) { $script:BookDisc = $discMeta.DiscNum }
                 if (-not $TotalDiscs) { $TotalDiscs = [math]::Min(99, $discMeta.TotalDiscs) }
             }
-        } elseif ($DiscNum -eq 0 -and $discMeta.TotalDiscs -and $discMeta.TotalDiscs -gt 1 -and $discMeta.DiscNum) {
+        } elseif ($Disc -eq 0 -and $discMeta.TotalDiscs -and $discMeta.TotalDiscs -gt 1 -and $discMeta.DiscNum) {
             $album = "$album Disc $($discMeta.DiscNum)"
         }
 
@@ -2559,10 +2560,10 @@ $finalOutputDir = Get-AlbumFolder -OutputDrive $outputDriveLetter -OutputFolder 
 # ========== DUPLICATE VERSION CHECK ==========
 # If output directory already exists with audio files, offer to add a version suffix
 # (e.g. "Limited Edition", "Import", "Remaster") to create a separate folder.
-# Skipped entirely under -DiscNum: the shared multi-disc folder already containing an
+# Skipped entirely under -Disc: the shared multi-disc folder already containing an
 # earlier disc's (disc-prefixed) tracks is the expected, intended state, not a
 # different-edition conflict to prompt about.
-if ($DiscNum -eq 0 -and (Test-Path -LiteralPath $finalOutputDir) -and -not $script:IsProcessingQueue) {
+if ($Disc -eq 0 -and (Test-Path -LiteralPath $finalOutputDir) -and -not $script:IsProcessingQueue) {
     $formatExtMap = @{ "flac" = "*.flac"; "mp3" = "*.mp3"; "opus" = "*.opus"; "aac" = "*.m4a"; "wav" = "*.wav"; "alac" = "*.m4a" }
     $hasAudioFiles = $false
     foreach ($fmt in $formatList) {
@@ -2864,7 +2865,7 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
     # Check for existing files
     $existingFiles = Get-ChildItem -LiteralPath $finalOutputDir -File -ErrorAction SilentlyContinue
     if ($existingFiles -and $existingFiles.Count -gt 0) {
-        if ($DiscNum -gt 0) {
+        if ($Disc -gt 0) {
             # Expected, not a warning: this is the shared multi-disc folder already
             # containing an earlier disc's tracks.
             Write-Host "`nShared multi-disc folder already has $($existingFiles.Count) file(s) from previous disc(s):" -ForegroundColor Cyan
@@ -2903,7 +2904,7 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
         if ($existingAudioFiles.Count -gt 0) {
             # Always live-query rather than trust a .cue file for this decision - always
             # -Fresh, not conditional. A .cue file in the output folder can misreport the
-            # disc's real track count in more ways than just the -DiscNum case this was
+            # disc's real track count in more ways than just the -Disc case this was
             # originally scoped to: PR #145 already fixed one crash-recovery call site for
             # exactly this reason ("a cue file written during a rip that later crashed can
             # carry a track count corrupted by the same flaky connection that caused the
@@ -2917,12 +2918,12 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
             $totalTrackCount = Get-DiscTrackCount -OutputDir $finalOutputDir -DriveLetter $driveLetter -Fresh
         }
 
-        if ($DiscNum -gt 0 -and (Test-OnlyOtherDiscs -BaseNames @(Get-ChildItem -LiteralPath $finalOutputDir -File -ErrorAction SilentlyContinue |
-                    Where-Object { $_.Extension -in @(".flac",".mp3",".opus",".m4a",".wav",".aac") } | ForEach-Object { $_.BaseName }) -Disc $DiscNum)) {
+        if ($Disc -gt 0 -and (Test-OnlyOtherDiscs -BaseNames @(Get-ChildItem -LiteralPath $finalOutputDir -File -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Extension -in @(".flac",".mp3",".opus",".m4a",".wav",".aac") } | ForEach-Object { $_.BaseName }) -Disc $Disc)) {
             # The next disc of a set: nothing to resume, overwrite or ask about. (The menus below
             # ended in "Abort" in -Unattended mode, so a set's second disc was never ripped.)
-            Write-Host "Nothing of disc $DiscNum is there yet - ripping it beside the other disc(s)." -ForegroundColor Green
-            Write-Log "Shared folder holds only other discs - ripping disc $DiscNum"
+            Write-Host "Nothing of disc $Disc is there yet - ripping it beside the other disc(s)." -ForegroundColor Green
+            Write-Log "Shared folder holds only other discs - ripping disc $Disc"
         } elseif ($totalTrackCount -and $existingAudioFiles.Count -gt 0) {
             # Parse track numbers from existing filenames and validate integrity
             $validTracks = @()
@@ -2938,12 +2939,12 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
                     $trackNum = $nameParts.Track
                 }
 
-                # Under -DiscNum (shared multi-disc folder), a bare-named file or a
+                # Under -Disc (shared multi-disc folder), a bare-named file or a
                 # different disc's "M.NN" file belongs to another disc (or predates
-                # -DiscNum use on this folder) and must not count toward THIS disc's
+                # -Disc use on this folder) and must not count toward THIS disc's
                 # valid/missing tracks - otherwise disc 1's "1.05" would silently satisfy
                 # disc 2's "track 5" requirement.
-                if ($DiscNum -gt 0 -and $fileDiscNum -ne $DiscNum) {
+                if ($Disc -gt 0 -and $fileDiscNum -ne $Disc) {
                     continue
                 }
 
@@ -3017,14 +3018,14 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
                 # Remove the stale/invalid audio files so cyanrip can rip fresh.
                 # cyanrip will not overwrite existing files, so leaving them
                 # behind produces a silent failure with 0-byte outputs.
-                # Under -DiscNum (shared multi-disc folder), this must NOT touch another
+                # Under -Disc (shared multi-disc folder), this must NOT touch another
                 # disc's already-ripped, disc-prefixed tracks sitting in the same folder -
-                # only bare-named or THIS disc's own "$DiscNum.NN" files are stale here.
+                # only bare-named or THIS disc's own "$Disc.NN" files are stale here.
                 $staleAudio = Get-ChildItem -LiteralPath $finalOutputDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @(".flac",".mp3",".opus",".m4a",".wav",".aac") }
-                if ($DiscNum -gt 0) {
+                if ($Disc -gt 0) {
                     $staleAudio = @($staleAudio | Where-Object {
-                        if ($_.BaseName -match '^(\d+)\.(\d+)\s*-') { [int]$Matches[1] -eq $DiscNum }
-                        else { $true }  # bare-named file, e.g. from before -DiscNum was used on this folder
+                        if ($_.BaseName -match '^(\d+)\.(\d+)\s*-') { [int]$Matches[1] -eq $Disc }
+                        else { $true }  # bare-named file, e.g. from before -Disc was used on this folder
                     })
                 }
                 if ($staleAudio -and $staleAudio.Count -gt 0) {
@@ -3108,9 +3109,9 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
             # collided with the post-rip rename step for the genuinely fresh track 1,
             # leaving both a bogus 0.15MB file AND an unrenamed real one side by side.
             $staleAudio = Get-ChildItem -LiteralPath $finalOutputDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @(".flac",".mp3",".opus",".m4a",".wav",".aac") }
-            if ($DiscNum -gt 0) {
+            if ($Disc -gt 0) {
                 $staleAudio = @($staleAudio | Where-Object {
-                    if ($_.BaseName -match '^(\d+)\.(\d+)\s*-') { [int]$Matches[1] -eq $DiscNum }
+                    if ($_.BaseName -match '^(\d+)\.(\d+)\s*-') { [int]$Matches[1] -eq $Disc }
                     else { $true }
                 })
             }
@@ -4087,8 +4088,8 @@ if ($postRipValid.Count -eq 0) {
     if ($script:DiscTrackTotal) {
         $foundTrackNums = @($postRipValid | ForEach-Object {
             $nameParts = Get-TrackNameParts -BaseName $_.BaseName -Book $(if ($Audiobook) { $safeAlbum })
-            # -DiscNum shared folder: only this disc's own "N.NN - " files count
-            if ($nameParts -and ($DiscNum -eq 0 -or -not $nameParts.Disc -or $nameParts.Disc -eq $DiscNum)) { $nameParts.Track }
+            # -Disc shared folder: only this disc's own "N.NN - " files count
+            if ($nameParts -and ($Disc -eq 0 -or -not $nameParts.Disc -or $nameParts.Disc -eq $Disc)) { $nameParts.Track }
         } | Sort-Object -Unique)
         if ($foundTrackNums.Count -gt 0) {
             $script:MissingTracks = @(1..$script:DiscTrackTotal | Where-Object { $_ -notin $foundTrackNums -and $_ -notin $script:SkippedTracks })
@@ -4293,7 +4294,7 @@ if ($rippedTracks.Count -gt 0 -and $skipMusicBrainz -and $hasGenericNames -and -
 # Disc N of a set whose other disc was identified: take medium N of that release when
 # every track length matches (see Get-SiblingDiscTitles).
 if ($rippedTracks.Count -gt 0 -and $skipMusicBrainz -and $hasGenericNames -and -not $script:CddbResult) {
-    $sibling = Get-SiblingDiscTitles -OutputDir $finalOutputDir -DiscNumber $DiscNum -Files $rippedTracks
+    $sibling = Get-SiblingDiscTitles -OutputDir $finalOutputDir -DiscNumber $Disc -Files $rippedTracks
     if ($sibling) {
         $script:CddbResult = $sibling
         $script:TitleSource = "MusicBrainz"
@@ -4439,9 +4440,9 @@ if ($rippedTracks.Count -gt 0 -and $detectedFormat -eq "flac") {
 
         foreach ($track in $rippedTracks) {
             # Extract track number from filename. Without one, or for another disc's file in a
-            # shared -DiscNum folder, leave the tags alone: "1.05 - Title" used to become track 1.
+            # shared -Disc folder, leave the tags alone: "1.05 - Title" used to become track 1.
             $nameParts = Get-TrackNameParts -BaseName $track.BaseName -Book $(if ($Audiobook) { $safeAlbum })
-            if (-not $nameParts -or ($DiscNum -gt 0 -and $nameParts.Disc -and $nameParts.Disc -ne $DiscNum)) { continue }
+            if (-not $nameParts -or ($Disc -gt 0 -and $nameParts.Disc -and $nameParts.Disc -ne $Disc)) { continue }
             $trackNum = $nameParts.Track
 
             # Build track title: CDDB > existing tag > generic "Track ##"
@@ -4507,21 +4508,21 @@ if ($rippedTracks.Count -gt 0 -and $detectedFormat -eq "flac") {
 
 Complete-CurrentStep
 
-# ========== MULTI-DISC PREFIX RENAME (-DiscNum) ==========
+# ========== MULTI-DISC PREFIX RENAME (-Disc) ==========
 # Prepend this disc's number to every freshly-ripped track filename ("NN - Title.ext"
-# -> "$DiscNum.NN - Title.ext") so it can share the album folder with other discs
+# -> "$Disc.NN - Title.ext") so it can share the album folder with other discs
 # without colliding - cyanrip always numbers a disc's own tracks starting at 1, so
 # disc 2's "01 - Title.flac" would otherwise silently overwrite (or fail to write
 # alongside) disc 1's own "01 - Title.flac". Only bare "NN - Title.ext" files are
 # touched - anything already prefixed "N.NN - Title.ext" (this disc's own files from
 # an earlier partial run, or another disc's files already renamed) is left alone.
-if ($DiscNum -gt 0) {
+if ($Disc -gt 0) {
     $filesToPrefix = Get-ChildItem -LiteralPath $finalOutputDir -File -ErrorAction SilentlyContinue |
         Where-Object { $_.BaseName -match '^\d+\s*-' -and $_.BaseName -notmatch '^\d+\.\d+\s*-' }
     if ($filesToPrefix.Count -gt 0) {
-        Write-Host "`nPrefixing $($filesToPrefix.Count) track file(s) with disc number $DiscNum..." -ForegroundColor Yellow
+        Write-Host "`nPrefixing $($filesToPrefix.Count) track file(s) with disc number $Disc..." -ForegroundColor Yellow
         foreach ($f in $filesToPrefix) {
-            $newName = "$DiscNum.$($f.Name)"
+            $newName = "$Disc.$($f.Name)"
             try {
                 Rename-Item -LiteralPath $f.FullName -NewName $newName -ErrorAction Stop
                 Write-Log "Renamed for multi-disc: $($f.Name) -> $newName"

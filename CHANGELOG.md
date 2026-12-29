@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here.
 
+## 2026-12-29 - `-DiscNum` Is Now `-Disc`
+
+### Changed
+- The disc number is `-Disc`, the same as in rip-disc.ps1. `-DiscNum` still works.
+
 ## 2026-12-29 - Audiobooks and Courses, Your Own Folder, a Set's Second Disc
 
 ### Added

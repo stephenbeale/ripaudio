@@ -56,7 +56,7 @@ Import-Functions $rip @('Start-CyanripWithErrorDetection', 'New-RipProgress', 'U
 function Get-Command { [pscustomobject]@{ Source = (Get-Process -Id $PID).Path } }
 function Write-Log { param($m) $script:Logged += "$m" }
 function Write-Progress { param($Id, $Activity, $Status, $PercentComplete, $CurrentOperation, [switch]$Completed) }
-$album = 'Album'; $driveLetter = 'X:'; $cdioErrorThreshold = 30; $DiscNum = 0; $script:RipStagingRoot = $null
+$album = 'Album'; $driveLetter = 'X:'; $cdioErrorThreshold = 30; $Disc = 0; $script:RipStagingRoot = $null
 $fakeDir = Join-Path ([IO.Path]::GetTempPath()) "fake-cyanrip-$PID"
 New-Item -ItemType Directory -Path $fakeDir -Force | Out-Null
 function New-Fake([string]$Name, [string]$Body) { $f = Join-Path $fakeDir $Name; Set-Content -LiteralPath $f -Value $Body -Encoding ASCII; $f }
