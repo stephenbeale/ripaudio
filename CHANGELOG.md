@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented here.
 
+## 2026-12-29 - A Stuck Drive No Longer Holds a Rip Up
+
+### Changed
+- A drive that never starts reading the disc is given 8 minutes, once. It was 20 minutes, twice (The Best of
+  The Doors sat for 38 minutes with nothing read). The slowest good disc so far needed 5m23s.
+- While a drive is silent, the script says so every 2 minutes and names the limit.
+- A disc that hangs on two tracks in a row stops the rip instead of losing 5 minutes on every track. Tracks
+  already saved are kept.
+- Taking the disc out stops the rip, instead of waiting for the limit.
+- The message at the end says which of these happened and what to try.
+
+### Fixed
+- Tracks with read errors get `_DATA_ERROR` in their name on discs with fewer than 10 tracks and in audiobooks too.
+- Asking the drive what is on the disc had no time limit and could wait for ever (also in `continue-rip-audio.ps1`).
+- A rip that saved nothing left empty files behind, and the next try stopped at "already there". They are removed.
+- Ripping a disc again to fill in an empty track no longer leaves the empty file beside the new one.
+
 ## 2026-12-29 - Each Disc of a Set Has Its Own Folder
 
 ### Changed

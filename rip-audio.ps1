@@ -451,6 +451,65 @@ function Test-TrackIntegrity {
     return (Get-Item -LiteralPath $FilePath).Length -gt 10240
 }
 
+# Says every couple of minutes that a silent drive is still being waited for, so a stuck
+# rip never just sits there. Returns the number of notices given so far.
+function Show-DriveSilence {
+    param([double]$SilentMinutes, [double]$NoticeMinutes, [double]$LimitMinutes, [int]$Shown = 0)
+    if ($NoticeMinutes -le 0) { return $Shown }
+    $due = [int][Math]::Floor($SilentMinutes / $NoticeMinutes)
+    if ($due -le $Shown) { return $Shown }
+    $text = "Nothing from the drive for $([Math]::Round($SilentMinutes)) minute(s). Slow drives and marked discs can take a few; it is stopped after $([Math]::Round($LimitMinutes)) if this goes on."
+    Write-Host $text -ForegroundColor Yellow
+    Write-Log $text
+    return $due
+}
+
+# Asks cyanrip about the disc (-I) without waiting for ever: a drive that cannot read the
+# disc may never answer. Returns the lines it printed; $script:DriveStuck is set when it had
+# to be stopped, and further questions are then not asked.
+function Invoke-CyanripQuery {
+    param([string[]]$Arguments, [double]$LimitMinutes = $setupTimeoutMinutes)
+    if ($script:DriveStuck) { return @() }
+    if ($LimitMinutes -le 0) { $LimitMinutes = 8 }
+    $psi = [System.Diagnostics.ProcessStartInfo]::new((Get-Command cyanrip -ErrorAction Stop).Source)
+    $psi.Arguments = (@($Arguments | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' ')
+    $psi.WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath
+    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.UseShellExecute = $false
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    $proc = [System.Diagnostics.Process]::new(); $proc.StartInfo = $psi
+    [void]$proc.Start()
+    try {
+        $stdout = $proc.StandardOutput.ReadToEndAsync(); $stderr = $proc.StandardError.ReadToEndAsync()
+        $started = Get-Date; $shown = 0
+        while (-not $proc.WaitForExit(200)) {
+            $minutes = ((Get-Date) - $started).TotalMinutes
+            if ($minutes -ge $LimitMinutes) {
+                $script:DriveStuck = $true
+                Write-Host "`n*** The drive did not say what is on the disc in $([Math]::Round($LimitMinutes)) minute(s) - no longer waiting ***" -ForegroundColor Red
+                Write-Log "Disc query timeout: no answer in $LimitMinutes minute(s) -- killing cyanrip"
+                try { $proc.Kill() } catch {}
+                break
+            }
+            $shown = Show-DriveSilence -SilentMinutes $minutes -NoticeMinutes $silenceNoticeMinutes -LimitMinutes $LimitMinutes -Shown $shown
+        }
+        # A drive that hangs can keep even a killed cyanrip open for a while
+        if (-not [System.Threading.Tasks.Task]::WaitAll(@($stdout, $stderr), 10000)) { return @() }
+        $global:LASTEXITCODE = $proc.ExitCode
+        return @(($stdout.Result + "`n" + $stderr.Result) -split '\r?\n' | Where-Object { $_ })
+    } finally {
+        if (-not $proc.HasExited) { try { $proc.Kill() } catch {} }
+    }
+}
+
+# How long a drive may say nothing. cyanrip prints nothing while it sets the disc up (TOC, MCN,
+# gaps, AccurateRip); on a slow drive that took 5m23s (2026-12-06, Neil Young Greatest Hits in a
+# GP75N), so this must stay above that. It was 20 minutes, twice: The Best of The Doors sat for
+# 38 minutes with nothing read (2026-12-29).
+$setupTimeoutMinutes = 8
+$silenceNoticeMinutes = 2
+$script:DriveStuck = $false
+if ($env:RIPAUDIO_STALL_MINUTES) { $setupTimeoutMinutes = [double]$env:RIPAUDIO_STALL_MINUTES; $silenceNoticeMinutes = $setupTimeoutMinutes / 3 }   # for tests
+
 function Get-DiscTrackCount {
     param([string]$OutputDir, [string]$DriveLetter, [switch]$Fresh)
     # Try cue file first (avoids disc query and multiple-release prompts) -- unless
@@ -476,14 +535,14 @@ function Get-DiscTrackCount {
     # "Disc tracks: N" at all, silently defeating -Fresh and falling all the way back
     # to the "could not determine track count" menu - which then offers no per-track
     # resume list and can produce a full re-rip that collides with stale leftover files.
-    $output = & cyanrip -I -d $DriveLetter -s 0 -N 2>&1
+    $output = Invoke-CyanripQuery -Arguments @("-I", "-d", $DriveLetter, "-s", "0", "-N")
     $outputText = $output -join "`n"
     if ($outputText -match 'Disc tracks:\s+(\d+)') {
         return [int]$Matches[1]
     }
     # If multiple releases found, cyanrip doesn't show track count — retry with -R 1
     if ($outputText -match "Multiple releases found") {
-        $output2 = & cyanrip -I -d $DriveLetter -s 0 -R 1 -N 2>&1
+        $output2 = Invoke-CyanripQuery -Arguments @("-I", "-d", $DriveLetter, "-s", "0", "-R", "1", "-N")
         $outputText2 = $output2 -join "`n"
         if ($outputText2 -match 'Disc tracks:\s+(\d+)') {
             return [int]$Matches[1]
@@ -634,7 +693,7 @@ function Get-DiscIdentity {
         [scriptblock]$Request = { param($u, $d) Invoke-MusicBrainzRequest -Uri $u -RetryDelays $d }
     )
     if ($null -eq $CyanripOutput) {
-        $CyanripOutput = @(& cyanrip -I -N -d $DriveLetter -s 0 2>&1 | ForEach-Object { "$_" })
+        $CyanripOutput = @(Invoke-CyanripQuery -Arguments @("-I", "-N", "-d", $DriveLetter, "-s", "0"))
     }
     $text = $CyanripOutput -join "`n"
     $discId = if ($text -match 'Disc ?ID:\s+(\S+)') { $Matches[1] } elseif ($text -match '[&?]id=([A-Za-z0-9_.~-]+)') { $Matches[1] } else { $null }
@@ -2435,7 +2494,7 @@ if (-not $album -and -not $script:IsProcessingQueue) {
         if (-not $toc) {
             # cyanrip stopped before printing the track positions (MusicBrainz 503):
             # read them again without the network
-            $toc = Get-DiscTocQuery -CyanripOutput @(& cyanrip -I -N -d $driveLetter -s 0 2>&1 | ForEach-Object { "$_" })
+            $toc = Get-DiscTocQuery -CyanripOutput @(Invoke-CyanripQuery -Arguments @("-I", "-N", "-d", $driveLetter, "-s", "0"))
         }
         if ($toc) {
             Write-Host "Searching MusicBrainz for albums with the same track lengths..." -ForegroundColor Yellow
@@ -2545,6 +2604,27 @@ $safeArtist = ConvertTo-SafeFolderName $artist
 # Build output directory path
 # Format: E:\Music\{Artist}\{Album}\ or E:\Music\{Album}\ if no artist (see Get-AlbumFolder)
 $finalOutputDir = Get-AlbumFolder -OutputDrive $outputDriveLetter -OutputFolder $OutputFolder -SafeArtist $safeArtist -SafeAlbum $safeAlbum -Audiobook:$Audiobook -Disc $script:SetDisc
+
+# Deletes the empty files a rip that saved nothing leaves behind; they would make the next try
+# stop at "already there". Only when no file in the folder holds sound. A cue or log with
+# something in it goes only when that same failed rip wrote it (not older than its empty
+# tracks). A file another rip is writing cannot be deleted, so it stays.
+function Remove-EmptyRipFiles {
+    param([string]$Folder, [switch]$AndFolder)
+    if (-not (Test-Path -LiteralPath $Folder)) { return }
+    $kinds = '.flac', '.mp3', '.opus', '.m4a', '.wav', '.aac', '.cue', '.log'
+    $files = @(Get-ChildItem -LiteralPath $Folder -File -Force -ErrorAction SilentlyContinue)
+    if ($files | Where-Object { $_.Length -gt 0 -and $_.Extension -in $kinds -and $_.Extension -notin '.cue', '.log' }) { return }
+    $failed = $files | Where-Object { $_.Length -eq 0 -and $_.Extension -in $kinds -and $_.Extension -notin '.cue', '.log' } | Sort-Object CreationTime | Select-Object -First 1
+    $empty = @($files | Where-Object { $_.Extension -in $kinds -and ($_.Length -eq 0 -or ($failed -and $_.CreationTime -ge $failed.CreationTime.AddMinutes(-1))) })
+    foreach ($f in $empty) { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue }
+    if ($empty.Count -gt 0) {
+        Write-Host "Removed $($empty.Count) leftover file(s) of a rip that saved nothing." -ForegroundColor Gray
+        Write-Log "Removed $($empty.Count) leftover file(s) of a rip that saved nothing: $Folder"
+    }
+    if ($AndFolder -and -not (Get-ChildItem -LiteralPath $Folder -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $Folder -ErrorAction SilentlyContinue }
+}
+Remove-EmptyRipFiles $finalOutputDir
 
 # ========== DUPLICATE VERSION CHECK ==========
 # If output directory already exists with audio files, offer to add a version suffix
@@ -2915,6 +2995,9 @@ if (!(Test-Path -LiteralPath $finalOutputDir)) {
                         $validTracks += $trackNum
                     } else {
                         $invalidTracks += $trackNum
+                        # An empty one (cyanrip now and then leaves the last MP3 empty, and calls it
+                        # ripped) would stay beside the new file, which can get another name
+                        if ($af.Length -eq 0) { Remove-Item -LiteralPath $af.FullName -Force -ErrorAction SilentlyContinue }
                     }
                 }
             }
@@ -3313,13 +3396,11 @@ $cdioErrorThreshold = 30  # consecutive cdio error lines before killing
 # damaged/dirty sector. Confirmed live: the same disc twice produced a fully silent,
 # apparently-hung terminal with no error text at all to trigger the counter above.
 $silenceTimeoutMinutes = 5  # minutes with zero output before treating cyanrip as stuck
-# cyanrip prints nothing while it sets the disc up (TOC, MCN, gaps, AccurateRip) and
-# only then its header and the first track. On a slow drive that took 5m23s (2026-12-06,
-# Neil Young Greatest Hits in a GP75N), so the 5-minute limit above killed every run
-# before a track had started and skipped tracks 1-6 that were never read. Until the
-# header's "Tracks:" line or a track's progress appears, this longer limit applies, and
-# a kill or crash in that phase never skips a track (see Get-CyanripResumeDecision).
-$setupTimeoutMinutes = 20
+if ($env:RIPAUDIO_STALL_MINUTES) { $silenceTimeoutMinutes = [double]$env:RIPAUDIO_STALL_MINUTES }   # for tests
+# Until the header's "Tracks:" line or a track's progress appears, $setupTimeoutMinutes (set
+# near the top) applies instead, and a kill or crash in that phase never skips a track (see
+# Get-CyanripResumeDecision).
+$script:StuckReason = $null   # why ripping was given up, for the message at the end
 $script:SkippedTracks = @()
 
 # The first track this cyanrip run will rip after -LastCompleted: from its -l list
@@ -3340,9 +3421,11 @@ function Get-NextTrackToRip {
 # track was read. Otherwise the first unfinished track is skipped and the rest resumed.
 # Returns Action (retry / skip / stop / done), FailedTrack and Remaining.
 function Get-CyanripResumeDecision {
-    param([int[]]$Requested = @(), [int]$LastCompleted = 0, [bool]$RipStarted = $true, [int]$SetupRetriesLeft = 0)
+    param([int[]]$Requested = @(), [int]$LastCompleted = 0, [bool]$RipStarted = $true, [int]$SetupRetriesLeft = 0, [bool]$DiscOut = $false, [int]$SilentTracks = 0)
     $pending = @($Requested | Where-Object { $_ -gt $LastCompleted })
     if ($pending.Count -eq 0) { return [pscustomobject]@{ Action = 'done'; FailedTrack = 0; Remaining = @() } }
+    # The disc is gone, or it hangs on one track after another: more tries only cost time
+    if ($DiscOut -or $SilentTracks -ge 2) { return [pscustomobject]@{ Action = 'stop'; FailedTrack = 0; Remaining = $pending } }
     if (-not $RipStarted) {
         $action = if ($SetupRetriesLeft -gt 0) { 'retry' } else { 'stop' }
         return [pscustomobject]@{ Action = $action; FailedTrack = 0; Remaining = $pending }
@@ -3361,6 +3444,20 @@ function Get-CyanripResumeDecision {
 function Test-CyanripCrashExit {
     param([long]$ExitCode)
     return $ExitCode -le -1000000
+}
+
+# True when Windows said a disc left this drive AND the drive now says it is empty. Only asked
+# after such a message and once cyanrip has gone quiet, so a working rip is never disturbed.
+function Test-DiscTakenOut {
+    param([string]$DriveLetter, [scriptblock]$Probe = { param($d) [System.IO.DriveInfo]::new($d).IsReady })
+    if (-not (Get-Event -SourceIdentifier 'ripaudio-disc-out' -ErrorAction SilentlyContinue)) { return $false }
+    Remove-Event -SourceIdentifier 'ripaudio-disc-out' -ErrorAction SilentlyContinue
+    $shell = [powershell]::Create()
+    [void]$shell.AddScript($Probe.ToString()).AddArgument($DriveLetter)
+    $asked = $shell.BeginInvoke()
+    # No answer: the drive hangs, which the silence limits deal with
+    if (-not $asked.AsyncWaitHandle.WaitOne(5000)) { return $false }
+    try { return (@($shell.EndInvoke($asked))[0] -eq $false) } catch { return $false } finally { $shell.Dispose() }
 }
 
 function Start-CyanripWithErrorDetection {
@@ -3416,6 +3513,16 @@ function Start-CyanripWithErrorDetection {
     $lastCompletedTrack = 0
     $killedDueToErrors = $false
     $killedForSilence = $false
+    $discOut = $false
+    $noticesShown = 0
+    # Windows says when a disc leaves the drive; asking the drive itself could disturb the rip
+    $watching = $false
+    try {
+        Unregister-Event -SourceIdentifier 'ripaudio-disc-out' -ErrorAction SilentlyContinue
+        Remove-Event -SourceIdentifier 'ripaudio-disc-out' -ErrorAction SilentlyContinue
+        Register-CimIndicationEvent -Query "SELECT * FROM Win32_VolumeChangeEvent WHERE EventType = 3 AND DriveName = '$("$driveLetter".Substring(0, 1)):'" -SourceIdentifier 'ripaudio-disc-out' -ErrorAction Stop | Out-Null
+        $watching = $true
+    } catch { Write-Log "Cannot be told when the disc is taken out: $_" }
     # False until cyanrip's header ("Tracks:") or a track's progress shows it has finished
     # setting the disc up; until then $setupTimeoutMinutes applies instead.
     $ripStarted = $false
@@ -3464,6 +3571,8 @@ function Start-CyanripWithErrorDetection {
 
             $anyRead = $true
             $lastActivityTime = Get-Date
+            $noticesShown = 0
+            $script:DriveStuck = $false
             if (-not $ripStarted -and ($line -match '^\s*Tracks:\s*$' -or $line -match 'track\s+\d+.*progress' -or $line -match 'Track\s+\d+\s+ripped')) { $ripStarted = $true }
             [void]$outputLines.Add($line)
             Update-RipProgress -Progress $ripProgress -Line $line
@@ -3525,7 +3634,22 @@ function Start-CyanripWithErrorDetection {
 
         if (-not $anyRead) {
             $limit = if ($ripStarted) { $silenceTimeoutMinutes } else { $setupTimeoutMinutes }
-            if (-not $proc.HasExited -and ((Get-Date) - $lastActivityTime).TotalMinutes -ge $limit) {
+            $silent = (Get-Date) - $lastActivityTime
+            if (-not $proc.HasExited -and $silent.TotalSeconds -ge 5 -and (Test-DiscTakenOut -DriveLetter $driveLetter)) {
+                Show-RipProgress -Progress $ripProgress -Hide
+                Write-Host "`n*** The disc was taken out of $driveLetter - stopping ***" -ForegroundColor Red
+                Write-Log "The disc was taken out of $driveLetter -- killing cyanrip"
+                $killedDueToErrors = $true
+                $discOut = $true
+                try { $proc.Kill() } catch {}
+                break
+            }
+            if (-not $proc.HasExited -and $silent.TotalMinutes -lt $limit) {
+                $before = $noticesShown
+                if ($silenceNoticeMinutes -gt 0 -and [Math]::Floor($silent.TotalMinutes / $silenceNoticeMinutes) -gt $before) { Show-RipProgress -Progress $ripProgress -Hide }
+                $noticesShown = Show-DriveSilence -SilentMinutes $silent.TotalMinutes -NoticeMinutes $silenceNoticeMinutes -LimitMinutes $limit -Shown $before
+            }
+            if (-not $proc.HasExited -and $silent.TotalMinutes -ge $limit) {
                 $failedTrack = Get-NextTrackToRip -CyanripArgs $CyanripArgs -LastCompleted $lastCompletedTrack
                 Show-RipProgress -Progress $ripProgress -Hide
                 if ($ripStarted) {
@@ -3547,6 +3671,7 @@ function Start-CyanripWithErrorDetection {
         if (-not $proc.HasExited) {
             try { $proc.Kill(); Write-Log "cyanrip stopped (script interrupted or failed)" } catch {}
         }
+        if ($watching) { Unregister-Event -SourceIdentifier 'ripaudio-disc-out' -ErrorAction SilentlyContinue; Remove-Event -SourceIdentifier 'ripaudio-disc-out' -ErrorAction SilentlyContinue }
     }
 
     Show-RipProgress -Progress $ripProgress -Hide
@@ -3557,6 +3682,7 @@ function Start-CyanripWithErrorDetection {
         KilledForSilence = $killedForSilence
         LastCompletedTrack = $lastCompletedTrack
         RipStarted = $ripStarted
+        DiscOut = $discOut
     }
 }
 
@@ -3570,7 +3696,13 @@ function Start-CyanripWithErrorDetection {
 function Invoke-CyanripWithAutoResume {
     param([string[]]$CyanripArgs, [string]$WorkDir)
 
+    if ($script:DriveStuck) {
+        # It would not even say what is on the disc, so ripping would only wait again
+        $script:StuckReason = "Drive $driveLetter could not read the disc: it never said what is on it. Clean the disc or try it in another drive."
+        return @{ ExitCode = 1; Output = @(); Killed = $true; KilledForSilence = $true; LastCompletedTrack = 0; RipStarted = $false; DiscOut = $false }
+    }
     $result = Start-CyanripWithErrorDetection -CyanripArgs $CyanripArgs -WorkDir $WorkDir
+    $silentTracks = 0   # runs in a row that went silent without finishing a track
 
     # Tracks this launch was asked for: its -l list (resume mode) or, if none, the whole disc.
     $listIdx = [array]::IndexOf($CyanripArgs, '-l')
@@ -3586,6 +3718,17 @@ function Invoke-CyanripWithAutoResume {
         if (-not $result.Killed) {
             Write-Host "`ncyanrip crashed (exit $($result.ExitCode)) after track $($result.LastCompletedTrack) -- re-querying the disc for an accurate track count before deciding what's left..." -ForegroundColor Yellow
             Write-Log "cyanrip crashed with exit $($result.ExitCode) after track $($result.LastCompletedTrack) -- re-querying disc fresh"
+        }
+
+        if ($result.LastCompletedTrack -gt 0) { $silentTracks = 0 }
+        if ($result.KilledForSilence) {
+            $silentTracks++
+            # Silent from the start for the whole limit: the same drive will not do better
+            if (-not $result.RipStarted) { $setupRetriesLeft = 0 }
+        }
+        if (-not $requested -and ($result.DiscOut -or ($result.KilledForSilence -and -not $result.RipStarted))) {
+            # Asking this drive how many tracks there are would only wait again
+            if (($result.Output -join "`n") -match 'Disc tracks:\s+(\d+)') { $requested = @(1..[int]$Matches[1]) } else { $requested = @($result.LastCompletedTrack + 1) }
         }
 
         if (-not $requested) {
@@ -3606,11 +3749,16 @@ function Invoke-CyanripWithAutoResume {
         }
 
         $decision = Get-CyanripResumeDecision -Requested $requested -LastCompleted $result.LastCompletedTrack `
-            -RipStarted ([bool]$result.RipStarted) -SetupRetriesLeft $setupRetriesLeft
+            -RipStarted ([bool]$result.RipStarted) -SetupRetriesLeft $setupRetriesLeft -DiscOut ([bool]$result.DiscOut) -SilentTracks $silentTracks
         if ($decision.Action -eq 'done') { break }
         if ($decision.Action -eq 'stop') {
-            Write-Host "cyanrip could not get past setting the disc up (twice) - no track was read or skipped. Clean the disc or try another drive, then run again." -ForegroundColor Red
-            Write-Log "Auto-resume stopped: cyanrip never started a track (setup failed twice); tracks $($decision.Remaining -join ',') not ripped"
+            $script:StuckReason = if ($result.DiscOut) { "The disc was taken out of $driveLetter before the rip was done. Put it back and rip it again; tracks already saved are kept." }
+                elseif ($silentTracks -ge 2) { "Drive $driveLetter hung on one track after another. Clean the disc or try it in another drive, then rip it again; tracks already saved are kept." }
+                else { "Drive $driveLetter could not start reading the disc. Clean the disc or try it in another drive, then rip it again." }
+            Write-Host $script:StuckReason -ForegroundColor Red
+            Write-Log "Auto-resume stopped: $($script:StuckReason) Tracks $($decision.Remaining -join ',') not ripped"
+            # Named as not ripped at the end when earlier tracks were saved
+            $script:SkippedTracks += $decision.Remaining
             break
         }
         if ($decision.Action -eq 'retry') {
@@ -3671,8 +3819,8 @@ try {
 
     # Show summary of skipped tracks
     if ($script:SkippedTracks.Count -gt 0) {
-        Write-Host "`nWARNING: $($script:SkippedTracks.Count) track(s) skipped due to disc damage: $($script:SkippedTracks -join ', ')" -ForegroundColor Yellow
-        Write-Log "Tracks skipped due to cdio errors: $($script:SkippedTracks -join ', ')"
+        Write-Host "`nWARNING: $($script:SkippedTracks.Count) track(s) could not be ripped: $($script:SkippedTracks -join ', ')" -ForegroundColor Yellow
+        Write-Log "Tracks not ripped: $($script:SkippedTracks -join ', ')"
     }
 } catch {
     Pop-Location
@@ -3976,7 +4124,9 @@ if ($script:PreRipBackupDir -and (Test-Path -LiteralPath $script:PreRipBackupDir
 
 if ($postRipValid.Count -eq 0) {
     # Nothing usable ripped -- fail hard with the best diagnostic we can muster
-    $silentFailureMessage = if ($cyanripOutputText -match "no disc" -or $cyanripOutputText -match "no medium" -or $cyanripOutputText -match "drive is empty") {
+    $silentFailureMessage = if ($script:StuckReason) {
+        $script:StuckReason
+    } elseif ($cyanripOutputText -match "no disc" -or $cyanripOutputText -match "no medium" -or $cyanripOutputText -match "drive is empty") {
         "No disc in drive $driveLetter - please insert an audio CD"
     } elseif ($cyanripOutputText -match "not an audio" -or $cyanripOutputText -match "data disc") {
         "Disc in $driveLetter is not an audio CD"
@@ -4002,6 +4152,7 @@ if ($postRipValid.Count -eq 0) {
     }
     Write-Host "`nERROR: $silentFailureMessage" -ForegroundColor Red
     Write-Log "Silent cyanrip failure: $silentFailureMessage"
+    Remove-EmptyRipFiles $finalOutputDir -AndFolder
     Stop-WithError -Step "STEP 1/4: cyanrip" -Message $silentFailureMessage
 } else {
     if ($cyanripExitCode -ne 0) {
@@ -4341,8 +4492,11 @@ if ($script:DataErrorTracks.Count -gt 0) {
     }
 
     foreach ($errTrackNum in $script:DataErrorTracks) {
-        $trackPadded = "{0:D2}" -f $errTrackNum
-        $matchingFile = $currentFiles | Where-Object { $_.BaseName -match "^$trackPadded(\s|-)" } | Select-Object -First 1
+        # Any way a track is named: "1 - A" (cyanrip, under 10 tracks), "01 - A", "2.01 - A", "Book - Disc 2 - 01 - A"
+        $matchingFile = $currentFiles | Where-Object {
+            $nameParts = Get-TrackNameParts -BaseName $_.BaseName -Book $(if ($Audiobook) { $safeAlbum })
+            $nameParts -and $nameParts.Track -eq [int]$errTrackNum -and $_.BaseName -notlike '*_DATA_ERROR'
+        } | Select-Object -First 1
         if ($matchingFile) {
             $newName = "$($matchingFile.BaseName)_DATA_ERROR$($matchingFile.Extension)"
             try {
