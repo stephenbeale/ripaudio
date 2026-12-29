@@ -13,7 +13,7 @@ function Assert-Equal($Name, $Expected, $Actual) {
 # Load just the functions under test from rip-audio.ps1 (the script itself runs a rip)
 $scriptPath = Join-Path $PSScriptRoot '..\rip-audio.ps1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$null, [ref]$null)
-$wanted = 'Get-ReleasePickerDetails', 'Get-ReleaseDiscMedium', 'Get-ReleaseDiscTitles'
+$wanted = 'Read-DiscInfo', 'Get-CyanripDiscId', 'Get-MusicBrainzTrackTitles', 'Get-ReleasePickerDetails', 'Get-ReleaseDiscMedium', 'Get-ReleaseDiscTitles'
 foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $wanted }, $true)) {
     . ([scriptblock]::Create($fn.Extent.Text))
 }
@@ -55,6 +55,34 @@ Assert-Equal 'no fit on a two-disc release is $null' $true ($null -eq (Get-Relea
 $titles = Get-ReleaseDiscTitles -Release $relA -DiscId 'DISC2'
 Assert-Equal 'titles for disc 2' 'Three|Four|Five' ($titles.Tracks -join '|')
 Assert-Equal 'album' 'Album a' $titles.Album
+
+Write-Host "`nRead-DiscInfo / Get-CyanripDiscId" -ForegroundColor Cyan
+$file = Join-Path ([IO.Path]::GetTempPath()) "discinfo-$PID.json"
+try {
+    $quote = [string][char]0x2019
+    [IO.File]::WriteAllText($file, "{`"discId`":`"DISC1`",`"releaseId`":`"a`",`"artist`":`"The Doors`",`"album`":`"Best`",`"tracks`":[`"Riders`",`"L.A. Woman`",`"Don$($quote)t`"]}", [Text.UTF8Encoding]::new($false))
+    $info = Read-DiscInfo -Path $file
+    Assert-Equal 'ids and names' 'DISC1 a The Doors 3' "$($info.DiscId) $($info.ReleaseId) $($info.Titles.Artist) $($info.Titles.Tracks.Count)"
+    Assert-Equal 'names are read as UTF-8' "Don$($quote)t" $info.Titles.Tracks[2]
+    [IO.File]::WriteAllText($file, '{"discId":"DISC1","tracks":[]}')
+    $info = Read-DiscInfo -Path $file
+    Assert-Equal 'an id without names' 'DISC1 True' "$($info.DiscId) $($null -eq $info.Titles)"
+    [IO.File]::WriteAllText($file, '{"discId":"DISC1","tracks":["One","","Three"]}')
+    Assert-Equal 'a missing name: no names at all (they would shift)' $true ($null -eq (Read-DiscInfo -Path $file).Titles)
+    [IO.File]::WriteAllText($file, 'not json')
+    Assert-Equal 'a broken file is ignored' $true ($null -eq (Read-DiscInfo -Path $file))
+} finally { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue }
+Assert-Equal 'no file given' $true ($null -eq (Read-DiscInfo -Path ''))
+Assert-Equal 'a file that is not there' $true ($null -eq (Read-DiscInfo -Path $file))
+Assert-Equal 'disc ID from cyanrip' 'tAft.x_1-' (Get-CyanripDiscId -Lines @('cyanrip 0.9.3', 'DiscID:         tAft.x_1-', 'DiscID: other'))
+Assert-Equal 'no disc ID in the output' $true ($null -eq (Get-CyanripDiscId -Lines @('Unable to open')))
+
+Write-Host "`nGet-MusicBrainzTrackTitles" -ForegroundColor Cyan
+$script:Asked = @()
+function Invoke-MusicBrainzRequest { param($Uri, $RetryDelays) $script:Asked += "$($RetryDelays -join '/')"; [pscustomobject]@{ releases = @($relA, $relB) } }
+Assert-Equal 'several releases: not guessed when someone can choose' $true ($null -eq (Get-MusicBrainzTrackTitles -DiscId 'DISC1' -TrackCount 2))
+Assert-Equal 'several releases, no questions: the first' 'Album a' (Get-MusicBrainzTrackTitles -DiscId 'DISC1' -TrackCount 2 -NoQuestions).Album
+Assert-Equal 'no questions waits longer' '2/4/8,2/4/8/15/30/60' ($script:Asked -join ',')
 
 Write-Host "`n$($script:Pass) passed, $($script:Fail) failed" -ForegroundColor $(if ($script:Fail) { 'Red' } else { 'Green' })
 exit $script:Fail
