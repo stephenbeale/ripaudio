@@ -350,6 +350,65 @@ function Test-TrackIntegrity {
     return (Get-Item -LiteralPath $FilePath).Length -gt 10240
 }
 
+# Synced with rip-audio.ps1. Says every couple of minutes that a silent drive is still being waited for, so a stuck
+# rip never just sits there. Returns the number of notices given so far.
+function Show-DriveSilence {
+    param([double]$SilentMinutes, [double]$NoticeMinutes, [double]$LimitMinutes, [int]$Shown = 0)
+    if ($NoticeMinutes -le 0) { return $Shown }
+    $due = [int][Math]::Floor($SilentMinutes / $NoticeMinutes)
+    if ($due -le $Shown) { return $Shown }
+    $text = "Nothing from the drive for $([Math]::Round($SilentMinutes)) minute(s). Slow drives and marked discs can take a few; it is stopped after $([Math]::Round($LimitMinutes)) if this goes on."
+    Write-Host $text -ForegroundColor Yellow
+    Write-Log $text
+    return $due
+}
+
+# Asks cyanrip about the disc (-I) without waiting for ever: a drive that cannot read the
+# disc may never answer. Returns the lines it printed; $script:DriveStuck is set when it had
+# to be stopped, and further questions are then not asked.
+function Invoke-CyanripQuery {
+    param([string[]]$Arguments, [double]$LimitMinutes = $setupTimeoutMinutes)
+    if ($script:DriveStuck) { return @() }
+    if ($LimitMinutes -le 0) { $LimitMinutes = 8 }
+    $psi = [System.Diagnostics.ProcessStartInfo]::new((Get-Command cyanrip -ErrorAction Stop).Source)
+    $psi.Arguments = (@($Arguments | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' ')
+    $psi.WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath
+    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.UseShellExecute = $false
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    $proc = [System.Diagnostics.Process]::new(); $proc.StartInfo = $psi
+    [void]$proc.Start()
+    try {
+        $stdout = $proc.StandardOutput.ReadToEndAsync(); $stderr = $proc.StandardError.ReadToEndAsync()
+        $started = Get-Date; $shown = 0
+        while (-not $proc.WaitForExit(200)) {
+            $minutes = ((Get-Date) - $started).TotalMinutes
+            if ($minutes -ge $LimitMinutes) {
+                $script:DriveStuck = $true
+                Write-Host "`n*** The drive did not say what is on the disc in $([Math]::Round($LimitMinutes)) minute(s) - no longer waiting ***" -ForegroundColor Red
+                Write-Log "Disc query timeout: no answer in $LimitMinutes minute(s) -- killing cyanrip"
+                try { $proc.Kill() } catch {}
+                break
+            }
+            $shown = Show-DriveSilence -SilentMinutes $minutes -NoticeMinutes $silenceNoticeMinutes -LimitMinutes $LimitMinutes -Shown $shown
+        }
+        # A drive that hangs can keep even a killed cyanrip open for a while
+        if (-not [System.Threading.Tasks.Task]::WaitAll(@($stdout, $stderr), 10000)) { return @() }
+        $global:LASTEXITCODE = $proc.ExitCode
+        return @(($stdout.Result + "`n" + $stderr.Result) -split '\r?\n' | Where-Object { $_ })
+    } finally {
+        if (-not $proc.HasExited) { try { $proc.Kill() } catch {} }
+    }
+}
+
+# How long a drive may say nothing. cyanrip prints nothing while it sets the disc up (TOC, MCN,
+# gaps, AccurateRip); on a slow drive that took 5m23s (2026-12-06, Neil Young Greatest Hits in a
+# GP75N), so this must stay above that. It was 20 minutes, twice: The Best of The Doors sat for
+# 38 minutes with nothing read (2026-12-29).
+$setupTimeoutMinutes = 8
+$silenceNoticeMinutes = 2
+$script:DriveStuck = $false
+if ($env:RIPAUDIO_STALL_MINUTES) { $setupTimeoutMinutes = [double]$env:RIPAUDIO_STALL_MINUTES; $silenceNoticeMinutes = $setupTimeoutMinutes / 3 }   # for tests
+
 function Get-DiscTrackCount {
     param([string]$OutputDir, [string]$DriveLetter, [switch]$Fresh)
     # Synced with rip-audio.ps1's -Fresh switch (PR #145): skips the cue-file shortcut
@@ -369,13 +428,13 @@ function Get-DiscTrackCount {
     # -N (skip MusicBrainz) is deliberate - this function only ever needs the disc's own
     # TOC track count, never metadata, so it shouldn't depend on MusicBrainz being
     # reachable. Synced with the same fix in rip-audio.ps1's copy of this function.
-    $output = & cyanrip -I -d $DriveLetter -s 0 -N 2>&1
+    $output = Invoke-CyanripQuery -Arguments @("-I", "-d", $DriveLetter, "-s", "0", "-N")
     $outputText = $output -join "`n"
     if ($outputText -match 'Disc tracks:\s+(\d+)') {
         return [int]$Matches[1]
     }
     if ($outputText -match "Multiple releases found") {
-        $output2 = & cyanrip -I -d $DriveLetter -s 0 -R 1 -N 2>&1
+        $output2 = Invoke-CyanripQuery -Arguments @("-I", "-d", $DriveLetter, "-s", "0", "-R", "1", "-N")
         $outputText2 = $output2 -join "`n"
         if ($outputText2 -match 'Disc tracks:\s+(\d+)') {
             return [int]$Matches[1]
@@ -984,10 +1043,9 @@ if ($StartFromStepNumber -le 1) {
             # completely silent (no progress, no errors, nothing) - kept in sync with the
             # identical watchdog in rip-audio.ps1's own copy of this function.
             $silenceTimeoutMinutes = 5
-            # cyanrip prints nothing while it sets the disc up; that took 5m23s on a slow drive
-            # (2026-12-06), so until its header ("Tracks:") or a track's progress appears the
-            # longer limit applies - as in rip-audio.ps1.
-            $setupTimeoutMinutes = 20
+            # Until its header ("Tracks:") or a track's progress appears, $setupTimeoutMinutes
+            # (near the top) applies instead - as in rip-audio.ps1.
+            $noticesShown = 0
             $ripStarted = $false
             $lastActivityTime = Get-Date
 
@@ -1020,6 +1078,8 @@ if ($StartFromStepNumber -le 1) {
                     }
                     $anyRead = $true
                     $lastActivityTime = Get-Date
+                    $noticesShown = 0
+                    $script:DriveStuck = $false
                     if (-not $ripStarted -and ($line -match '^\s*Tracks:\s*$' -or $line -match 'track\s+\d+.*progress' -or $line -match 'Track\s+\d+\s+ripped')) { $ripStarted = $true }
                     [void]$outputLines.Add($line)
                     Update-RipProgress -Progress $ripProgress -Line $line
@@ -1061,7 +1121,9 @@ if ($StartFromStepNumber -le 1) {
                 if (-not $anyRead -or ((Get-Date) - $ripProgress.LastDrawn).TotalSeconds -ge 1) { Show-RipProgress -Progress $ripProgress }
                 if (-not $anyRead) {
                     $limit = if ($ripStarted) { $silenceTimeoutMinutes } else { $setupTimeoutMinutes }
-                    if (-not $proc.HasExited -and ((Get-Date) - $lastActivityTime).TotalMinutes -ge $limit) {
+                    $silent = ((Get-Date) - $lastActivityTime).TotalMinutes
+                    if (-not $proc.HasExited -and $silent -lt $limit) { $noticesShown = Show-DriveSilence -SilentMinutes $silent -NoticeMinutes $silenceNoticeMinutes -LimitMinutes $limit -Shown $noticesShown }
+                    if (-not $proc.HasExited -and $silent -ge $limit) {
                         Show-RipProgress -Progress $ripProgress -Hide
                         if ($ripStarted) {
                             Write-Host "`n*** SILENCE TIMEOUT: no cyanrip output for $limit minute(s) after track $lastCompletedTrack -- killing ***" -ForegroundColor Red

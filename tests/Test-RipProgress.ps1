@@ -72,6 +72,8 @@ foreach ($t in 1, 2) {
 try {
     foreach ($s in @{ Name = 'rip-audio.ps1'; F = $rip }, @{ Name = 'continue-rip-audio.ps1'; F = $cont }) {
         . ([scriptblock]::Create($s.F['Start-CyanripWithErrorDetection']))
+        . ([scriptblock]::Create($s.F['Show-DriveSilence'])); $silenceNoticeMinutes = 2
+        if ($s.F['Test-DiscTakenOut']) { . ([scriptblock]::Create($s.F['Test-DiscTakenOut'])) }
         $events = [System.Collections.ArrayList]::new()
         function Get-Command { [pscustomobject]@{ Source = (Get-Process -Id $PID).Path } }
         function Write-Log { param($m) }

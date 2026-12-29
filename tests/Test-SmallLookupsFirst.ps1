@@ -119,8 +119,8 @@ $m = Get-DiscMetadata -DriveLetter 'D:' -Identity (New-Identity (New-Release 'a'
 Assert-Equal 'barcode match: names, but no release ID' 'Chris Rea|Album a|' "$($m.Artist)|$($m.Album)|$($m.ReleaseId)"
 
 Write-Host "`nNo full lookup before the rip" -ForegroundColor Cyan
-$infoCalls = @($source -split "`r?`n" | Where-Object { $_ -notmatch '^\s*#' -and $_ -match '(& cyanrip|Arguments = ")\s*-I' })
-Assert-Equal 'every cyanrip -I also passes -N' 0 @($infoCalls | Where-Object { $_ -notmatch '\s-N\b' }).Count
+$infoCalls = @($source -split "`r?`n" | Where-Object { $_ -notmatch '^\s*#' -and $_ -match '(& cyanrip\s*|Arguments = "|Invoke-CyanripQuery -Arguments @\(")-I' })
+Assert-Equal 'every cyanrip -I also passes -N' 0 @($infoCalls | Where-Object { $_ -notmatch '[\s"]-N\b' }).Count
 Assert-Equal 'the check above looked at something' $true ($infoCalls.Count -ge 3)
 
 Write-Host "`n$($script:Pass) passed, $($script:Fail) failed" -ForegroundColor $(if ($script:Fail) { 'Red' } else { 'Green' })

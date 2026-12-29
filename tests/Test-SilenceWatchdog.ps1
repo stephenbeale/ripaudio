@@ -43,20 +43,31 @@ $d = Get-CyanripResumeDecision -Requested @(7, 8, 9) -LastCompleted 0 -RipStarte
 Assert-Equal 'resume run stuck on its first track: that track (7) skipped' 7 $d.FailedTrack
 $d = Get-CyanripResumeDecision -Requested @(5, 6) -LastCompleted 6 -RipStarted $true
 Assert-Equal 'every requested track finished: done' 'done' $d.Action
+$d = Get-CyanripResumeDecision -Requested (1..8) -LastCompleted 3 -RipStarted $true -DiscOut $true
+Assert-Equal 'disc taken out: stop' 'stop' $d.Action
+Assert-Equal 'disc taken out: names what is left' '4,5,6,7,8' ($d.Remaining -join ',')
+$d = Get-CyanripResumeDecision -Requested (1..8) -LastCompleted 0 -RipStarted $true -SilentTracks 1
+Assert-Equal 'one silent track: skipped' 'skip' $d.Action
+$d = Get-CyanripResumeDecision -Requested (2..8) -LastCompleted 0 -RipStarted $true -SilentTracks 2
+Assert-Equal 'two silent tracks in a row: stop' 'stop' $d.Action
 
 Write-Host "`nWiring in rip-audio.ps1" -ForegroundColor Cyan
 $text = [IO.File]::ReadAllText((Resolve-Path $rip))
+$setup = if ($text -match '(?m)^\$setupTimeoutMinutes = (\d+)') { [int]$Matches[1] }
+Assert-Equal 'setup limit: above the slowest good disc (5m23s), at most 8 minutes' $true ($setup -ge 7 -and $setup -le 8)
+$cont = [IO.File]::ReadAllText((Resolve-Path (Join-Path $PSScriptRoot '..\continue-rip-audio.ps1')))
+Assert-Equal 'no question to the drive without a time limit' 0 ([regex]::Matches("$text$cont", '(?m)^[^#\r\n]*& cyanrip\b').Count)
 Assert-Equal 'setup phase has its own longer limit' $true ($text.Contains('$limit = if ($ripStarted) { $silenceTimeoutMinutes } else { $setupTimeoutMinutes }'))
 Assert-Equal 'the timeout names the next requested track, not last+1' $true ($text.Contains('$failedTrack = Get-NextTrackToRip -CyanripArgs $CyanripArgs -LastCompleted $lastCompletedTrack'))
 Assert-Equal 'cyanrip is killed in a finally (Ctrl+C leaves no orphan)' $true ($text -match '\} finally \{\s+if \(-not \$proc\.HasExited\) \{\s+try \{ \$proc\.Kill\(\)')
 Assert-Equal 'the result says whether a track started' $true ($text.Contains('RipStarted = $ripStarted'))
 
 Write-Host "`nStart-CyanripWithErrorDetection against a fake cyanrip (tiny limits)" -ForegroundColor Cyan
-Import-Functions $rip @('Start-CyanripWithErrorDetection', 'New-RipProgress', 'Update-RipProgress', 'Format-RipDuration', 'Get-RipProgressView', 'Show-RipProgress')
+Import-Functions $rip @('Start-CyanripWithErrorDetection', 'Show-DriveSilence', 'Test-DiscTakenOut', 'Invoke-CyanripQuery', 'Invoke-CyanripWithAutoResume', 'Test-CyanripCrashExit', 'Remove-EmptyRipFiles', 'New-RipProgress', 'Update-RipProgress', 'Format-RipDuration', 'Get-RipProgressView', 'Show-RipProgress')
 function Get-Command { [pscustomobject]@{ Source = (Get-Process -Id $PID).Path } }
 function Write-Log { param($m) $script:Logged += "$m" }
 function Write-Progress { param($Id, $Activity, $Status, $PercentComplete, $CurrentOperation, [switch]$Completed) }
-$album = 'Album'; $driveLetter = 'X:'; $cdioErrorThreshold = 30; $Disc = 0; $script:RipStagingRoot = $null
+$album = 'Album'; $driveLetter = 'X:'; $cdioErrorThreshold = 30; $Disc = 0; $script:RipStagingRoot = $null; $silenceNoticeMinutes = 1 / 60; $script:DriveStuck = $false; $script:SkippedTracks = @()
 $fakeDir = Join-Path ([IO.Path]::GetTempPath()) "fake-cyanrip-$PID"
 New-Item -ItemType Directory -Path $fakeDir -Force | Out-Null
 function New-Fake([string]$Name, [string]$Body) { $f = Join-Path $fakeDir $Name; Set-Content -LiteralPath $f -Value $Body -Encoding ASCII; $f }
@@ -81,6 +92,56 @@ try {
     Assert-Equal 'silent mid-track: killed after the silence limit, not the setup limit' $true ($res.Killed -and $sw.Elapsed.TotalSeconds -lt 20)
     Assert-Equal 'silent mid-track: a track had started' $true $res.RipStarted
     Assert-Equal 'silent mid-track: names track 7 (the -l list), not track 1' $true (@($script:Logged | Where-Object { $_ -like '*likely stuck on track 7*' }).Count -eq 1)
+
+    Write-Host "`nGiving up early" -ForegroundColor Cyan
+    $script:Logged = @(); $silenceTimeoutMinutes = 2 / 60; $setupTimeoutMinutes = 3 / 60
+    $res = Invoke-CyanripWithAutoResume -CyanripArgs (& $psArgs $silentSetup) -WorkDir $PSScriptRoot 6>$null
+    Assert-Equal 'silent setup: tried once, not twice' 1 @($script:Logged | Where-Object { $_ -like 'Setup timeout*' }).Count
+    Assert-Equal 'silent setup: says so while it waits' $true (@($script:Logged | Where-Object { $_ -like 'Nothing from the drive*' }).Count -ge 1)
+    Assert-Equal 'silent setup: the reason is kept' $true ("$($script:StuckReason)" -like '*could not start reading*')
+
+    $script:Logged = @(); $script:SkippedTracks = @(); $silenceTimeoutMinutes = 1 / 60; $setupTimeoutMinutes = 30 / 60
+    $res = Invoke-CyanripWithAutoResume -CyanripArgs ((& $psArgs $silentTrack) + @('-l', '1,2,3,4,5,6')) -WorkDir $PSScriptRoot 6>$null
+    Assert-Equal 'every track hangs: stops after two' 2 @($script:Logged | Where-Object { $_ -like 'Silence timeout*' }).Count
+    Assert-Equal 'every track hangs: all named as not ripped' '1,2,3,4,5,6' ($script:SkippedTracks -join ',')
+
+    $setupTimeoutMinutes = 2 / 60
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $lines = @(Invoke-CyanripQuery -Arguments (& $psArgs $silentSetup) -LimitMinutes (2 / 60) 6>$null)
+    Assert-Equal 'question never answered: stops waiting' $true ($script:DriveStuck -and $lines.Count -eq 0 -and $sw.Elapsed.TotalSeconds -lt 20)
+    $sw.Restart(); [void](Invoke-CyanripQuery -Arguments (& $psArgs $silentSetup)); $res = Invoke-CyanripWithAutoResume -CyanripArgs (& $psArgs $silentSetup) -WorkDir $PSScriptRoot
+    Assert-Equal 'and neither asks nor rips from that drive again' $true ($res.Killed -and $sw.Elapsed.TotalSeconds -lt 1)
+    $script:DriveStuck = $false
+    $quick = New-Fake 'quick.ps1' "'Disc tracks:    12'; [Console]::Error.WriteLine('a warning')"
+    $lines = @(Invoke-CyanripQuery -Arguments (& $psArgs $quick) -LimitMinutes 1)
+    Assert-Equal 'a drive that answers: every line, errors too' 'Disc tracks:    12|a warning' ($lines -join '|')
+
+    Write-Host "`
+The disc is taken out" -ForegroundColor Cyan
+    Assert-Equal 'no message from Windows: the drive is not asked' $false (Test-DiscTakenOut -DriveLetter 'X:' -Probe { $false })
+    [void](New-Event -SourceIdentifier 'ripaudio-disc-out')
+    Assert-Equal 'message, but the disc is still there: goes on' $false (Test-DiscTakenOut -DriveLetter 'X:' -Probe { $true })
+    [void](New-Event -SourceIdentifier 'ripaudio-disc-out')
+    Assert-Equal 'message and an empty drive: taken out' $true (Test-DiscTakenOut -DriveLetter 'X:' -Probe { $false })
+    Assert-Equal 'the message is used up' 0 @(Get-Event -SourceIdentifier 'ripaudio-disc-out' -ErrorAction SilentlyContinue).Count
+
+    Write-Host "`
+Remove-EmptyRipFiles" -ForegroundColor Cyan
+    $left = Join-Path $fakeDir 'Album [x]'; [void][IO.Directory]::CreateDirectory($left)
+    foreach ($n in '01 - Unknown track.mp3', 'Unknown disc.cue', 'Unknown disc.log', 'notes.txt') { [IO.File]::WriteAllText("$left\$n", '') }
+    Remove-EmptyRipFiles $left 6>$null
+    Assert-Equal 'empty rip files go, anything else stays' 'notes.txt' ((Get-ChildItem -LiteralPath $left).Name -join ',')
+    [IO.File]::WriteAllText("$left\old.log", 'kept'); (Get-Item -LiteralPath "$left\old.log").CreationTime = (Get-Date).AddDays(-2)
+    [IO.File]::WriteAllText("$left\01 - A.mp3", ''); [IO.File]::WriteAllText("$left\Unknown disc.log", 'read errors')
+    Remove-EmptyRipFiles $left 6>$null
+    Assert-Equal 'the failed rip''s own log goes, an older one stays' 'notes.txt,old.log' ((Get-ChildItem -LiteralPath $left | Sort-Object Name).Name -join ',')
+    Remove-Item -LiteralPath "$left\old.log"
+    [IO.File]::WriteAllText("$left\01 - A.mp3", 'sound'); [IO.File]::WriteAllText("$left\02 - B.mp3", '')
+    Remove-EmptyRipFiles $left -AndFolder 6>$null
+    Assert-Equal 'a folder with sound in it is not touched' 3 @(Get-ChildItem -LiteralPath $left).Count
+    Remove-Item -LiteralPath $left -Recurse; [void][IO.Directory]::CreateDirectory($left); [IO.File]::WriteAllText("$left\01 - A.mp3", '')
+    Remove-EmptyRipFiles $left -AndFolder 6>$null
+    Assert-Equal 'nothing left: the folder goes too' $false (Test-Path -LiteralPath $left)
 
     # An interruption (Ctrl+C stops the script the same way an error does): cyanrip must not be left running
     $silenceTimeoutMinutes = 5; $setupTimeoutMinutes = 20
