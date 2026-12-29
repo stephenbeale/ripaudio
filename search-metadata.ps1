@@ -1398,6 +1398,8 @@ function Process-AlbumFolder {
 
     $folderArtist = $ArtistHint
     $folderAlbum = $AlbumHint
+    # "Album\Disc 2" is named by the album's folder
+    $namedFolder = if ((Split-Path -Leaf $FolderPath) -match '^(?:CD|Disc)\s*\d+$') { Split-Path -Parent $FolderPath } else { $FolderPath }
 
     # ========== STEP 1: SCAN FILES ==========
     Set-CurrentStep -StepNumber 1
@@ -1436,7 +1438,7 @@ function Process-AlbumFolder {
             Write-Host "  Artist (from tags): $folderArtist" -ForegroundColor Gray
         } else {
             # Try parent folder name
-            $parentPath = Split-Path -Parent $FolderPath
+            $parentPath = Split-Path -Parent $namedFolder
             $parentName = Split-Path -Leaf $parentPath
             if ($parentName -ne "Music" -and $parentName -ne "logs") {
                 $folderArtist = $parentName
@@ -1450,7 +1452,7 @@ function Process-AlbumFolder {
         $isGenericAlbum = $tagAlbum -and ($tagAlbum -match '^Unknown disc' -or $tagAlbum -match '^Unknown track' -or $tagAlbum -match '^Track \d+')
 
         # Check if tag album has any word overlap with the folder name
-        $dirName = Split-Path -Leaf $FolderPath
+        $dirName = Split-Path -Leaf $namedFolder
         $isTagMismatch = $false
         if ($tagAlbum -and -not $isGenericAlbum) {
             $tagWords = ($tagAlbum -replace '[^a-zA-Z0-9\s]', ' ' -split '\s+').Where({ $_ }) |
@@ -1524,12 +1526,12 @@ function Process-AlbumFolder {
         # Derive artist and album from folder structure
         $resetArtist = $folderArtist
         if (-not $resetArtist) {
-            $parentName = Split-Path -Leaf (Split-Path -Parent $FolderPath)
+            $parentName = Split-Path -Leaf (Split-Path -Parent $namedFolder)
             if ($parentName -and $parentName -ne "Music" -and $parentName -ne "logs") {
                 $resetArtist = $parentName
             }
         }
-        $rawDirForReset = Split-Path -Leaf $FolderPath
+        $rawDirForReset = Split-Path -Leaf $namedFolder
         $resetAlbum = if ($AlbumHint) { $AlbumHint } else { $rawDirForReset }
 
         Write-Host "  Artist: $resetArtist" -ForegroundColor White
@@ -1897,7 +1899,7 @@ function Process-AlbumFolder {
     $stillBad = (-not $merged) -or
         ($merged -and $folderArtist -and (Test-ArtistMismatch -ExpectedArtist $folderArtist -FoundArtist $merged.Artist))
     if ($stillBad) {
-        $rawDirName = Split-Path -Leaf $FolderPath
+        $rawDirName = Split-Path -Leaf $namedFolder
         $strippedDir = $rawDirName -replace '\s*[-]?\s*\(?\s*(?:CD|Disc)\s*\d+\s*\)?\s*$', ''
         if ($strippedDir -and $strippedDir -ne $folderAlbum -and $strippedDir -ne ($folderAlbum -replace '\s*[-]?\s*\(?\s*(?:CD|Disc)\s*\d+\s*\)?\s*$', '')) {
             Write-Host "  Retrying with folder name `"$strippedDir`"..." -ForegroundColor Yellow

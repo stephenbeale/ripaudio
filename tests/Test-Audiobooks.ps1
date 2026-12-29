@@ -12,7 +12,7 @@ function Assert-Equal($Name, $Expected, $Actual) {
 }
 $scriptPath = (Resolve-Path (Join-Path $PSScriptRoot '..\rip-audio.ps1')).ProviderPath
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$null, [ref]$null)
-$names = 'Get-AlbumFolder', 'Get-TrackNameParts', 'Get-AudiobookTrackName', 'Test-OnlyOtherDiscs', 'ConvertTo-CyanripValue'
+$names = 'Get-AlbumFolder', 'Get-TrackNameParts', 'Get-AudiobookTrackName', 'Test-MisnamedFolder', 'ConvertTo-CyanripValue'
 foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names }, $true)) {
     . ([scriptblock]::Create($fn.Extent.Text))
 }
@@ -20,7 +20,7 @@ foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.La
 Write-Host "`nFolders" -ForegroundColor Cyan
 Assert-Equal 'album' 'F:\Music\Dire Straits\Brothers in Arms' (Get-AlbumFolder -OutputDrive 'F:' -SafeArtist 'Dire Straits' -SafeAlbum 'Brothers in Arms')
 Assert-Equal 'album without an artist' 'F:\Music\Now 5' (Get-AlbumFolder -OutputDrive 'F:' -SafeAlbum 'Now 5')
-Assert-Equal 'a disc number does nothing for music' 'F:\Music\A\B' (Get-AlbumFolder -OutputDrive 'F:' -SafeArtist 'A' -SafeAlbum 'B' -Disc 2)
+Assert-Equal 'disc 2 of an album' 'F:\Music\A\B\Disc 2' (Get-AlbumFolder -OutputDrive 'F:' -SafeArtist 'A' -SafeAlbum 'B' -Disc 2)
 Assert-Equal 'audiobook disc' 'F:\Audiobooks\Teach Yourself\Complete French\Disc 2' (Get-AlbumFolder -OutputDrive 'F:' -SafeArtist 'Teach Yourself' -SafeAlbum 'Complete French' -Audiobook -Disc 2)
 Assert-Equal 'audiobook on one disc' 'F:\Audiobooks\Complete French' (Get-AlbumFolder -OutputDrive 'F:' -SafeAlbum 'Complete French' -Audiobook)
 Assert-Equal 'chosen folder' 'D:\My Music\A\B' (Get-AlbumFolder -OutputDrive 'D:' -OutputFolder 'D:\My Music\' -SafeArtist 'A' -SafeAlbum 'B')
@@ -47,10 +47,13 @@ Assert-Equal 'data error mark kept' 'French - Disc 2 - 03_DATA_ERROR' (Get-Audio
 Assert-Equal 'already named: unchanged' 'French - Disc 2 - 01 - Hello' (Get-AudiobookTrackName -BaseName 'French - Disc 2 - 01 - Hello' -Book 'French' -Disc 2)
 Assert-Equal 'not a track: left alone' '' (Get-AudiobookTrackName -BaseName 'Notes' -Book 'French' -Disc 2)
 
-Write-Host "`nA set's next disc in a shared folder" -ForegroundColor Cyan
-Assert-Equal 'only disc 1 there: rip disc 2 without asking' $true (Test-OnlyOtherDiscs -BaseNames '1.01 - A', '1.02 - B' -Disc 2)
-Assert-Equal 'some of disc 2 there: the resume check decides' $false (Test-OnlyOtherDiscs -BaseNames '1.01 - A', '2.01 - B' -Disc 2)
-Assert-Equal 'files of no known disc: ask' $false (Test-OnlyOtherDiscs -BaseNames '1.01 - A', '02 - B' -Disc 2)
+Write-Host "`nA folder cyanrip named differently" -ForegroundColor Cyan
+Assert-Equal 'other dashes' $true (Test-MisnamedFolder -Name 'J to tha LO!' -Expected 'J to tha L-O!')
+Assert-Equal 'cut off' $true (Test-MisnamedFolder -Name 'Live at the' -Expected 'Live at the Roxy')
+Assert-Equal 'the folder itself' $false (Test-MisnamedFolder -Name 'Live' -Expected 'Live')
+Assert-Equal 'Disc 10 is not Disc 1' $false (Test-MisnamedFolder -Name 'Disc 10' -Expected 'Disc 1')
+Assert-Equal 'Disc 1 is not Disc 10' $false (Test-MisnamedFolder -Name 'Disc 1' -Expected 'Disc 10')
+Assert-Equal 'another album that starts the same' $false (Test-MisnamedFolder -Name 'Complete French Conversation' -Expected 'Complete French')
 
 Write-Host "`ncyanrip's tag list" -ForegroundColor Cyan
 Assert-Equal 'plain' 'Complete French' (ConvertTo-CyanripValue 'Complete French')

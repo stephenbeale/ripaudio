@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here.
 
+## 2026-12-29 - Each Disc of a Set Has Its Own Folder
+
+### Changed
+- `-Disc 2` saves music in `Artist\Album\Disc 2`, as it already did for audiobooks, instead of putting
+  every disc in the album's folder as `2.01 - Title`. Albums ripped before are left as they are.
+- `search-metadata.ps1` and `get-metadata.ps1` take the album and artist of a `Disc 2` folder from the folders above it.
+
+### Fixed
+- A rip that saved nothing could take the files of another album or disc whose folder starts with the same
+  10 characters ("Disc 1" and "Disc 10"), believing cyanrip had misnamed its folder. Now only a folder made
+  during this rip, with the same name apart from punctuation or cut short, is used, and never for a `Disc N` folder.
+
 ## 2026-12-29 - `-DiscNum` Is Now `-Disc`
 
 ### Changed
