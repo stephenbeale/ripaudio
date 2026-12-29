@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented here.
 
+## 2026-12-29 - Audiobooks and Courses, Your Own Folder, a Set's Second Disc
+
+### Added
+- **`-Audiobook`**: an audiobook or a course on CD, kept like a TV series. One folder per title and one per disc in the `Audiobooks` library: `F:\Audiobooks\Teach Yourself\Complete French\Disc 2\Complete French - Disc 2 - 01 - Introduction.mp3`. `-album` is the title, `-artist` the author or publisher, `-DiscNum` the disc and `-TotalDiscs` how many there are. Title, author, disc and genre go in the files' tags in every format. Not for the queue yet.
+- **`-OutputFolder`**: save into any folder on a drive with a letter, instead of `<drive>\Music` or `<drive>\Audiobooks`.
+
+### Fixed
+- **A set's second disc was never ripped with `-DiscNum 2 -Unattended`.** The "directory already exists" menu answered itself with Abort because disc 1's files were there, and the script ended with 0, so a front end showed the disc as finished. With only other discs in the folder there is now no question.
+- An abort in `-Unattended` mode ends with 3 and says why, instead of 0.
+- With `-Unattended`, a disc that was only partly ripped is resumed (missing tracks only) instead of refused.
+- FLAC files named `1.05 - Title` were all tagged as track 1, and ripping disc 2 into a shared folder did the same to disc 1's files.
+
+tests/Test-Audiobooks.ps1 30/30 (Windows PowerShell and pwsh). Whole rips checked with the real cyanrip on made-up disc images; not yet on a real disc.
+
 ## 2026-12-16 - End Screen: Flyweight Wording
 
 ### Changed
