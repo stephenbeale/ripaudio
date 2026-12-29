@@ -72,6 +72,12 @@ param(
     [Parameter()]
     [switch]$Unattended,
 
+    # What a front end already knows about the CD: a JSON file with discId and, when the names
+    # were found, releaseId, artist, album and tracks. Its track names are used when MusicBrainz
+    # does not answer at rip time, and only if cyanrip read that same disc.
+    [Parameter()]
+    [string]$DiscInfo = "",
+
     # Skip step 3: no cover art download or embedding (cyanrip may still save the cover
     # it gets from MusicBrainz). For people who manage artwork in their music player.
     [Parameter()]
@@ -798,19 +804,50 @@ function Invoke-MusicBrainzHealthCheck {
     }
 }
 
+# The -DiscInfo file as @{ DiscId; ReleaseId; Titles }; Titles has the shape of
+# Get-ReleaseDiscTitles, or is $null. $null when there is no usable file: it is only a help.
+function Read-DiscInfo {
+    param([string]$Path)
+    if (-not $Path) { return $null }
+    try {
+        $info = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+        if (-not $info.discId) { return $null }
+        $names = @($info.tracks | Where-Object { $_ } | ForEach-Object { "$_" })
+        $titles = if ($names.Count -gt 0 -and $names.Count -eq @($info.tracks).Count) {
+            @{ Artist = "$($info.artist)"; Album = "$($info.album)"; Tracks = $names; Source = 'MusicBrainz' }
+        }
+        return @{ DiscId = "$($info.discId)"; ReleaseId = "$($info.releaseId)"; Titles = $titles }
+    } catch {
+        Write-Log "WARNING: -DiscInfo file not used: $($_.Exception.Message)"
+        return $null
+    }
+}
+
+# The ID of the disc cyanrip read, from its output or its log; $null when it names none.
+function Get-CyanripDiscId {
+    param([string[]]$Lines)
+    $line = $Lines | Select-String '^\s*Disc ?ID:\s+(\S+)' | Select-Object -First 1
+    if ($line) { return $line.Matches[0].Groups[1].Value }
+    return $null
+}
+
 # Track titles for an already-identified disc, used after a rip that had to run without
 # MusicBrainz (-N) - typically a resume while the API was down. Looks up the release the
 # earlier run chose (RELEASEID in .discid) or, failing that, the disc ID, and picks the
 # medium holding this disc. Returns @{ Artist; Album; Tracks } or $null. Never prompts:
-# a disc ID that maps to several releases is skipped rather than guessed.
+# a disc ID that maps to several releases is skipped rather than guessed. -NoQuestions (an
+# -Unattended rip, where release 1 is the answer anyway) takes the first, and waits up to
+# two minutes for a busy MusicBrainz: nobody is there to look the names up later.
 function Get-MusicBrainzTrackTitles {
-    param([string]$ReleaseId, [string]$DiscId, [int]$TrackCount)
+    param([string]$ReleaseId, [string]$DiscId, [int]$TrackCount, [switch]$NoQuestions)
+    $delays = if ($NoQuestions) { @(2, 4, 8, 15, 30, 60) } else { @(2, 4, 8) }
     try {
         if ($ReleaseId) {
-            $release = Invoke-MusicBrainzRequest -Uri "https://musicbrainz.org/ws/2/release/$($ReleaseId)?inc=artist-credits+media+recordings+discids&fmt=json"
+            $release = Invoke-MusicBrainzRequest -Uri "https://musicbrainz.org/ws/2/release/$($ReleaseId)?inc=artist-credits+media+recordings+discids&fmt=json" -RetryDelays $delays
         } elseif ($DiscId) {
-            $resp = Invoke-MusicBrainzRequest -Uri "https://musicbrainz.org/ws/2/discid/$($DiscId)?inc=artist-credits+recordings&fmt=json"
-            if (@($resp.releases).Count -ne 1) { return $null }
+            $resp = Invoke-MusicBrainzRequest -Uri "https://musicbrainz.org/ws/2/discid/$($DiscId)?inc=artist-credits+recordings&fmt=json" -RetryDelays $delays
+            $count = @($resp.releases).Count
+            if ($count -eq 0 -or ($count -gt 1 -and -not $NoQuestions)) { return $null }
             $release = $resp.releases[0]
         } else {
             return $null
@@ -3284,6 +3321,12 @@ try {
 $discIdFile = Join-Path $finalOutputDir ".discid"
 $script:KnownDiscId = if ($discMeta) { $discMeta.DiscId } else { $null }
 $script:KnownReleaseId = if ($discMeta) { $discMeta.ReleaseId } else { $null }
+$givenDisc = if ($script:IsProcessingQueue) { $null } else { Read-DiscInfo -Path $DiscInfo }
+if ($givenDisc -and (-not $script:KnownDiscId -or $script:KnownDiscId -eq $givenDisc.DiscId)) {
+    $script:KnownDiscId = $givenDisc.DiscId
+    if (-not $script:KnownReleaseId) { $script:KnownReleaseId = $givenDisc.ReleaseId }
+    if (-not $script:DiscoveryTitles) { $script:DiscoveryTitles = $givenDisc.Titles }
+}
 if (Test-Path -LiteralPath $discIdFile) {
     $savedIds = Get-Content -LiteralPath $discIdFile -ErrorAction SilentlyContinue
     $savedDiscId = ($savedIds | Where-Object { $_ -match '^DISCID=(.+)$' } | ForEach-Object { $Matches[1] } | Select-Object -First 1)
@@ -4360,6 +4403,20 @@ $hasGenericNames = @($rippedTracks | Where-Object { Test-GenericTrackName $_.Bas
 # titles now - MusicBrainz is often back by the time the rip finishes - and feed them
 # through the same rename/tag path CDDB titles use.
 $script:TitleSource = "CDDB"
+# The disc cyanrip really read: known now even when nothing identified it before the rip, and
+# not always the one -DiscInfo or .discid was about (another CD may have been put in since).
+$readDiscId = Get-CyanripDiscId -Lines @($cyanripOutput | ForEach-Object { "$_" -split "`r?`n" })
+if ($readDiscId -and $readDiscId -ne $script:KnownDiscId) {
+    if ($script:KnownDiscId) {
+        Write-Log "The disc read ($readDiscId) is not the one known before the rip ($($script:KnownDiscId)): its names are not used"
+        $script:DiscoveryTitles = $null
+        $script:KnownReleaseId = $null
+    }
+    $script:KnownDiscId = $readDiscId
+    if (Test-Path -LiteralPath $finalOutputDir) {
+        "DISCID=$readDiscId" | Set-Content -LiteralPath $discIdFile -Encoding UTF8
+    }
+}
 # Names saved before the rip (the release picked in the picker, or gnudb) - no network.
 # Only when the count matches the disc, so a wrong medium never names the files.
 if ($rippedTracks.Count -gt 0 -and $skipMusicBrainz -and $hasGenericNames -and -not $script:CddbResult -and $script:DiscoveryTitles) {
@@ -4376,7 +4433,7 @@ if ($rippedTracks.Count -gt 0 -and $skipMusicBrainz -and $hasGenericNames -and -
 }
 if ($rippedTracks.Count -gt 0 -and $skipMusicBrainz -and $hasGenericNames -and -not $script:CddbResult -and ($script:KnownReleaseId -or $script:KnownDiscId)) {
     Write-Host "`nLooking up track titles for the already-identified disc..." -ForegroundColor Yellow
-    $recovered = Get-MusicBrainzTrackTitles -ReleaseId $script:KnownReleaseId -DiscId $script:KnownDiscId -TrackCount $script:DiscTrackTotal
+    $recovered = Get-MusicBrainzTrackTitles -ReleaseId $script:KnownReleaseId -DiscId $script:KnownDiscId -TrackCount $script:DiscTrackTotal -NoQuestions:$Unattended
     if ($recovered -and $recovered.Tracks.Count -gt 0 -and (-not $script:DiscTrackTotal -or $recovered.Tracks.Count -eq $script:DiscTrackTotal)) {
         $script:CddbResult = $recovered
         $script:TitleSource = "MusicBrainz"

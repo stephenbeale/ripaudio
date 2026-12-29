@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here.
 
+## 2026-12-29 - Track Names Survive a Busy MusicBrainz
+
+### Added
+- `-DiscInfo <file>`: a front end hands over the CD's ID and the names it already found (JSON). They name the
+  tracks when MusicBrainz does not answer at rip time, if cyanrip read that same disc.
+
+### Changed
+- With `-album` given, the disc's ID is now taken from cyanrip, so its track names can be looked up after the rip.
+  Before, a rip started while MusicBrainz was busy kept "Unknown track" names.
+- In `-Unattended` mode that look-up waits up to two minutes for a busy MusicBrainz, and takes the first of
+  several releases, as the rip itself does.
+
 ## 2026-12-29 - A Stuck Drive No Longer Holds a Rip Up
 
 ### Changed
