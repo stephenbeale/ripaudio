@@ -1,6 +1,6 @@
 # Tests for -Audiobook, -TotalDiscs, -OutputFolder and a set's second disc (2026-12-29).
 # Trigger: "Teach Yourself Complete French", 8 discs, ripped from RipDisc's Music tab.
-# With -DiscNum 2 -Unattended the "folder already exists" menu answered itself with Abort and
+# With -Disc 2 -Unattended the "folder already exists" menu answered itself with Abort and
 # the script ended with 0, so disc 2 looked finished although nothing was ripped.
 # Run: powershell -NoProfile -File tests\Test-Audiobooks.ps1   (also under pwsh)
 
@@ -55,6 +55,11 @@ Assert-Equal 'files of no known disc: ask' $false (Test-OnlyOtherDiscs -BaseName
 Write-Host "`ncyanrip's tag list" -ForegroundColor Cyan
 Assert-Equal 'plain' 'Complete French' (ConvertTo-CyanripValue 'Complete French')
 Assert-Equal 'colon, equals, apostrophe, backslash' "It\'s 1-2 - a/b 3-4" (ConvertTo-CyanripValue "It's 1=2: a\b 3:4")
+
+Write-Host "`nThe disc number" -ForegroundColor Cyan
+$parameters = (Get-Command $scriptPath).Parameters
+Assert-Equal 'it is -Disc, as in rip-disc.ps1' $true $parameters.ContainsKey('Disc')
+Assert-Equal '-DiscNum still works' 'DiscNum' ($parameters['Disc'].Aliases -join ',')
 
 Write-Host "`nNo rip is never reported as done" -ForegroundColor Cyan
 $text = [IO.File]::ReadAllText($scriptPath)
